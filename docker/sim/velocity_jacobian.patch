@@ -1,0 +1,126 @@
+diff --git a/GTSAMIntegration/CBF_factor.cpp b/GTSAMIntegration/CBF_factor.cpp
+index 88e710e..cb80b36 100644
+--- a/GTSAMIntegration/CBF_factor.cpp
++++ b/GTSAMIntegration/CBF_factor.cpp
+@@ -112,13 +112,13 @@ namespace uavfactor
+       {
+          if (H1) 
+          {
+-               gtsam::Matrix13 H_ti_err = evaluateH_ti_err(p_p0, d_eps, p_p0_t, v_diff, p_dot_vdiff, term3_vec, H_ti);
++               gtsam::Matrix13 H_ti_err = evaluateH_ti_err(p_p0, d_eps, p_p0_t, v_diff, p_dot_vdiff, term3_vec, H_ti, vi);
+                *H1 = H_ti_err * jac_ti + alpha_ * H_vi * J_r_ri * J_ri;
+          }
+ 
+          if (H2)
+          {
+-               gtsam::Matrix13 H_vi_err = evaluateH_vi_err(p_p0, d_eps, p_p0_t, v_diff, p_dot_vdiff, H_ti, H_vi);
++               gtsam::Matrix13 H_vi_err = evaluateH_vi_err(p_p0, d_eps, p_p0_t, v_diff, p_dot_vdiff, H_ti, H_vi, vi);
+                *H2 = H_vi_err;
+          }
+          
+@@ -250,13 +250,13 @@ namespace uavfactor
+       {
+          if (H1) 
+          {
+-               gtsam::Matrix13 H_ti_err = evaluateH_ti_err(p_p0, d_eps, p_p0_t, v_diff, p_dot_vdiff, term3_vec, H_ti);
++               gtsam::Matrix13 H_ti_err = evaluateH_ti_err(p_p0, d_eps, p_p0_t, v_diff, p_dot_vdiff, term3_vec, H_ti, _vi);
+                *H1 = H_ti_err * _E12 * jac_ti + alpha_ * H_vi * J_r_ri * J_ri;
+          }
+ 
+          if (H2)
+          {
+-               gtsam::Matrix13 H_vi_err = evaluateH_vi_err(p_p0, d_eps, p_p0_t, v_diff, p_dot_vdiff, H_ti, H_vi) * _E12;
++               gtsam::Matrix13 H_vi_err = evaluateH_vi_err(p_p0, d_eps, p_p0_t, v_diff, p_dot_vdiff, H_ti, H_vi, _vi) * _E12;
+                *H2 = H_vi_err;
+          }
+          
+diff --git a/GTSAMIntegration/CBF_factor.h b/GTSAMIntegration/CBF_factor.h
+index 967fcb4..7194487 100644
+--- a/GTSAMIntegration/CBF_factor.h
++++ b/GTSAMIntegration/CBF_factor.h
+@@ -203,7 +203,7 @@ namespace uavfactor
+ 
+         // Full Jacobian: eta to ti (including Hessians)
+         gtsam::Matrix13 evaluateH_ti_err(const gtsam::Vector3& p_p0, double d, const gtsam::Matrix13& p_p0_t, const gtsam::Vector3& v_diff, double p_dot_vdiff, 
+-                                        const gtsam::Vector3& term3_vec, const gtsam::Matrix13& H_ti) const 
++                                        const gtsam::Vector3& term3_vec, const gtsam::Matrix13& H_ti, const gtsam::Vector3& vi) const 
+         {
+             double epsilon = 1e-6;
+             double d_eps = std::max(d, epsilon);
+@@ -212,26 +212,26 @@ namespace uavfactor
+ 
+             gtsam::Matrix13 H3 = beta_ * (term3_vec.transpose() / d_eps - p_p0_t.dot(term3_vec) * p_p0_t / d3);
+ 
+-            // Additional Hessian term: alpha * (v_diff^T * Hess h)
+-            double v_norm_sq = v_diff.squaredNorm();
++            // Additional Hessian term: alpha * (vi^T * Hess h); the residual multiplies grad_p h by vi, not v_diff
+             double s = p_dot_vdiff;  // r^T v_d
+-            gtsam::Matrix13 hess_term = alpha_ * (v_diff.transpose() / d3 - 3.0 * s * p_p0_t / d5) +
+-                                        alpha_ * beta_ * (-v_norm_sq / d3 + 3.0 * s * s / d5) * p_p0_t -
+-                                        alpha_ * beta_ * 2.0 * (s / d3) * v_diff.transpose();
++            double q = p_p0.dot(vi); // r^T v_i
++            gtsam::Matrix13 hess_term = alpha_ * (vi.transpose() / d3 - 3.0 * q * p_p0_t / d5) +
++                                        alpha_ * beta_ * (-v_diff.dot(vi) / d3 + 3.0 * s * q / d5) * p_p0_t -
++                                        alpha_ * beta_ * (q * v_diff.transpose() + s * vi.transpose()) / d3;
+ 
+             return H_ti + alpha_ * H3 + hess_term;
+         }
+ 
+         // Full Jacobian: eta to vi (including cross Hessians)
+         gtsam::Matrix13 evaluateH_vi_err(const gtsam::Vector3& p_p0, double d, const gtsam::Matrix13& p_p0_t, const gtsam::Vector3& v_diff, double p_dot_vdiff, 
+-                                        const gtsam::Matrix13& H_ti, const gtsam::Matrix13& H_vi) const 
++                                        const gtsam::Matrix13& H_ti, const gtsam::Matrix13& H_vi, const gtsam::Vector3& vi) const 
+         {
+             double epsilon = 1e-6;
+             double d_eps = std::max(d, epsilon);
+             double d3 = d_eps * d_eps * d_eps;
+ 
+             // H2 for the additional term
+-            gtsam::Matrix13 H2 = beta_ * (v_diff.transpose() / d_eps - p_dot_vdiff * p_p0_t / d3);
++            gtsam::Matrix13 H2 = beta_ * (vi.transpose() / d_eps - p_p0.dot(vi) * p_p0_t / d3);
+ 
+             return H_vi + alpha_ * H_ti + alpha_ * H2;
+         }
+@@ -287,7 +287,7 @@ namespace uavfactor
+ 
+         // Full Jacobian: eta to ti (including Hessians)
+         gtsam::Matrix13 evaluateH_ti_err(const gtsam::Vector3& p_p0, double d, const gtsam::Matrix13& p_p0_t, const gtsam::Vector3& v_diff, double p_dot_vdiff, 
+-                                        const gtsam::Vector3& term3_vec, const gtsam::Matrix13& H_ti) const 
++                                        const gtsam::Vector3& term3_vec, const gtsam::Matrix13& H_ti, const gtsam::Vector3& vi) const 
+         {
+             double epsilon = 1e-6;
+             double d_eps = std::max(d, epsilon);
+@@ -296,26 +296,26 @@ namespace uavfactor
+ 
+             gtsam::Matrix13 H3 = beta_ * (term3_vec.transpose() / d_eps - p_p0_t.dot(term3_vec) * p_p0_t / d3);
+ 
+-            // Additional Hessian term: alpha * (v_diff^T * Hess h)
+-            double v_norm_sq = v_diff.squaredNorm();
++            // Additional Hessian term: alpha * (vi^T * Hess h); the residual multiplies grad_p h by vi, not v_diff
+             double s = p_dot_vdiff;  // r^T v_d
+-            gtsam::Matrix13 hess_term = alpha_ * (v_diff.transpose() / d3 - 3.0 * s * p_p0_t / d5) +
+-                                        alpha_ * beta_ * (-v_norm_sq / d3 + 3.0 * s * s / d5) * p_p0_t -
+-                                        alpha_ * beta_ * 2.0 * (s / d3) * v_diff.transpose();
++            double q = p_p0.dot(vi); // r^T v_i
++            gtsam::Matrix13 hess_term = alpha_ * (vi.transpose() / d3 - 3.0 * q * p_p0_t / d5) +
++                                        alpha_ * beta_ * (-v_diff.dot(vi) / d3 + 3.0 * s * q / d5) * p_p0_t -
++                                        alpha_ * beta_ * (q * v_diff.transpose() + s * vi.transpose()) / d3;
+ 
+             return H_ti + alpha_ * H3 + hess_term;
+         }
+ 
+         // Full Jacobian: eta to vi (including cross Hessians)
+         gtsam::Matrix13 evaluateH_vi_err(const gtsam::Vector3& p_p0, double d, const gtsam::Matrix13& p_p0_t, const gtsam::Vector3& v_diff, double p_dot_vdiff, 
+-                                        const gtsam::Matrix13& H_ti, const gtsam::Matrix13& H_vi) const 
++                                        const gtsam::Matrix13& H_ti, const gtsam::Matrix13& H_vi, const gtsam::Vector3& vi) const 
+         {
+             double epsilon = 1e-6;
+             double d_eps = std::max(d, epsilon);
+             double d3 = d_eps * d_eps * d_eps;
+ 
+             // H2 for the additional term
+-            gtsam::Matrix13 H2 = beta_ * (v_diff.transpose() / d_eps - p_dot_vdiff * p_p0_t / d3);
++            gtsam::Matrix13 H2 = beta_ * (vi.transpose() / d_eps - p_p0.dot(vi) * p_p0_t / d3);
+ 
+             return H_vi + alpha_ * H_ti + alpha_ * H2;
+         }
