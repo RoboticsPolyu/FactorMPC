@@ -3,7 +3,7 @@
 
 RC_Data_t::RC_Data_t()
 {
-    rcv_stamp = ros::Time(0);
+    rcv_stamp = rclcpp::Time(0);
 
     last_mode = -1.0;
     last_gear = -1.0;
@@ -20,10 +20,11 @@ RC_Data_t::RC_Data_t()
     }
 }
 
-void RC_Data_t::feed(mavros_msgs::RCInConstPtr pMsg)
+void RC_Data_t::feed(mavros_msgs::msg::RCIn::ConstSharedPtr pMsg)
 {
+    if (pMsg->channels.size() < 9) return;
     msg = *pMsg;
-    rcv_stamp = ros::Time::now();
+    rcv_stamp = rclcpp::Clock().now();
 
     for (int i = 0; i < 4; i++)
     {
@@ -61,8 +62,8 @@ void RC_Data_t::feed(mavros_msgs::RCInConstPtr pMsg)
     // 1
     if (last_mode < API_MODE_THRESHOLD_VALUE && mode > API_MODE_THRESHOLD_VALUE)
         enter_hover_mode = true;
-    else
-        enter_hover_mode = false;
+    else if (mode <= API_MODE_THRESHOLD_VALUE)
+        enter_hover_mode = false; // latch a rising edge until process() consumes it
 
     if (mode > API_MODE_THRESHOLD_VALUE)
         is_hover_mode = true;
@@ -112,55 +113,75 @@ void RC_Data_t::check_validity()
     }
     else
     {
-        ROS_ERROR("RC data validity check fail. mode=%f, gear=%f, reboot_cmd=%f", mode, gear, reboot_cmd);
+        RCLCPP_ERROR(rclcpp::get_logger("factor_mpc"), "RC data validity check fail. mode=%f, gear=%f, reboot_cmd=%f", mode, gear, reboot_cmd);
     }
 }
 
 bool RC_Data_t::check_centered()
 {
-    bool centered = abs(ch[0]) < 1e-5 && abs(ch[0]) < 1e-5 && abs(ch[0]) < 1e-5 && abs(ch[0]) < 1e-5;
-    return centered;
+    for (double stick : ch)
+        if (std::abs(stick) >= 1e-5) return false;
+    return true;
 }
 
 Odom_Data_t::Odom_Data_t()
 {
-    rcv_stamp = ros::Time(0);
+    rcv_stamp = rclcpp::Time(0);
     q.setIdentity();
     recv_new_msg = false;
 };
 
-void Odom_Data_t::feed(nav_msgs::OdometryConstPtr pMsg)
+void Odom_Data_t::feed(nav_msgs::msg::Odometry::ConstSharedPtr pMsg)
 {
-    // odom_mutex.lock();
+    const auto &o = pMsg->pose.pose.orientation;
+    const auto &pos = pMsg->pose.pose.position;
+    const auto &vel = pMsg->twist.twist.linear;
+    if (!Eigen::Vector3d(pos.x,pos.y,pos.z).allFinite() ||
+        !Eigen::Vector3d(vel.x,vel.y,vel.z).allFinite() ||
+        !(std::abs(Eigen::Quaterniond(o.w,o.x,o.y,o.z).norm()-1) < 0.1)) return;
 
-    ros::Time now = ros::Time::now();
+    rclcpp::Time now = rclcpp::Clock().now();
 
     msg = *pMsg;
     rcv_stamp = now;
     recv_new_msg = true;
 // std::cout << "rcv_stamp - " << rcv_stamp.toNSec() << std::endl;
 
-    uav_utils::extract_odometry(pMsg, p, v, q, w);
+    const auto &pose = msg.pose.pose;
+    const auto &twist = msg.twist.twist;
+    p << pose.position.x, pose.position.y, pose.position.z;
+    q.coeffs() << pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w;
+    v << twist.linear.x, twist.linear.y, twist.linear.z;
+    w << twist.angular.x, twist.angular.y, twist.angular.z;
+    q.normalize();
+    if (body_velocity) v = q * v;
 
-// #define VEL_IN_BODY
-#ifdef VEL_IN_BODY /* Set to 1 if the velocity in odom topic is relative to current body frame, not to world frame.*/
-    Eigen::Quaternion<double> wRb_q(msg.pose.pose.orientation.w, msg.pose.pose.orientation.x, msg.pose.pose.orientation.y, msg.pose.pose.orientation.z);
-    Eigen::Matrix3d wRb = wRb_q.matrix();
-    v = wRb * v;
+    // Estimate slow velocity disagreement while preserving fast twist changes.
+    // Use measurement time. Clear the estimate across gaps or position resets.
+    if (velocity_correction_tau > 0.0) {
+        const auto stamp = rclcpp::Time(msg.header.stamp).nanoseconds();
+        const double dt = (stamp - previous_stamp) * 1e-9;
+        const Eigen::Vector3d residual = p - previous_position - v * dt;
+        if (previous_stamp > 0 && dt > 0 && dt < 0.1 && residual.norm() < 0.12) {
+            velocity_correction += (residual - dt * velocity_correction) /
+                                   (velocity_correction_tau + dt);
+            if (velocity_correction.norm() > 0.8)
+                velocity_correction = 0.8 * velocity_correction.normalized();
+        } else {
+            velocity_correction.setZero();
+        }
+        previous_position = p;
+        previous_stamp = stamp;
+        v += velocity_correction;
+    }
 
-    static int count = 0;
-    if (count++ % 500 == 0)
-        ROS_WARN("VEL_IN_BODY!!!");
-#endif
-
-    // check the frequency
     static int one_min_count = 9999;
-    static ros::Time last_clear_count_time = ros::Time(0.0);
-    if ( (now - last_clear_count_time).toSec() > 1.0 )
+    static rclcpp::Time last_clear_count_time = rclcpp::Time(0.0);
+    if ( (now - last_clear_count_time).seconds() > 1.0 )
     {
         if ( one_min_count < 90 )
         {
-            ROS_WARN("ODOM frequency seems lower than 100Hz, which is too low!");
+            RCLCPP_WARN(rclcpp::get_logger("factor_mpc"), "ODOM frequency seems lower than 100Hz, which is too low!");
         }
         one_min_count = 0;
         last_clear_count_time = now;
@@ -172,12 +193,12 @@ Imu_Datas_t::Imu_Datas_t()
 {
 }
 
-void Imu_Datas_t::feed(sensor_msgs::ImuConstPtr pMsg)
+void Imu_Datas_t::feed(sensor_msgs::msg::Imu::ConstSharedPtr pMsg)
 {
-    ros::Time now = ros::Time::now();
+    rclcpp::Time now = rclcpp::Clock().now();
 
     msg = *pMsg;
-    ros::Time rcv_stamp = now;
+    rclcpp::Time rcv_stamp = now;
     rcv_stampv.push_back(rcv_stamp);
 
     Eigen::Vector3d w, a;
@@ -185,7 +206,7 @@ void Imu_Datas_t::feed(sensor_msgs::ImuConstPtr pMsg)
     w(1) = msg.angular_velocity.y;
     w(2) = msg.angular_velocity.z;
 
-    a(0) = msg.linear_acceleration.x; 
+    a(0) = msg.linear_acceleration.x;
     a(1) = msg.linear_acceleration.y;
     a(2) = msg.linear_acceleration.z;
 
@@ -194,12 +215,12 @@ void Imu_Datas_t::feed(sensor_msgs::ImuConstPtr pMsg)
 
     // check the frequency
     static int one_min_count = 9999;
-    static ros::Time last_clear_count_time = ros::Time(0.0);
-    if ( (now - last_clear_count_time).toSec() > 1.0 )
+    static rclcpp::Time last_clear_count_time = rclcpp::Time(0.0);
+    if ( (now - last_clear_count_time).seconds() > 1.0 )
     {
         if ( one_min_count < 100 )
         {
-            ROS_WARN("IMU frequency seems lower than 100Hz, which is too low!");
+            RCLCPP_WARN(rclcpp::get_logger("factor_mpc"), "IMU frequency seems lower than 100Hz, which is too low!");
         }
         one_min_count = 0;
         last_clear_count_time = now;
@@ -209,12 +230,12 @@ void Imu_Datas_t::feed(sensor_msgs::ImuConstPtr pMsg)
 
 Imu_Data_t::Imu_Data_t()
 {
-    rcv_stamp = ros::Time(0);
+    rcv_stamp = rclcpp::Time(0);
 }
 
-void Imu_Data_t::feed(sensor_msgs::ImuConstPtr pMsg)
+void Imu_Data_t::feed(sensor_msgs::msg::Imu::ConstSharedPtr pMsg)
 {
-    ros::Time now = ros::Time::now();
+    rclcpp::Time now = rclcpp::Clock().now();
 
     msg = *pMsg;
     rcv_stamp = now;
@@ -223,7 +244,7 @@ void Imu_Data_t::feed(sensor_msgs::ImuConstPtr pMsg)
     w(1) = msg.angular_velocity.y;
     w(2) = msg.angular_velocity.z;
 
-    a(0) = msg.linear_acceleration.x; 
+    a(0) = msg.linear_acceleration.x;
     a(1) = msg.linear_acceleration.y;
     a(2) = msg.linear_acceleration.z;
 
@@ -234,12 +255,12 @@ void Imu_Data_t::feed(sensor_msgs::ImuConstPtr pMsg)
 
     // check the frequency
     static int one_min_count = 9999;
-    static ros::Time last_clear_count_time = ros::Time(0.0);
-    if ( (now - last_clear_count_time).toSec() > 1.0 )
+    static rclcpp::Time last_clear_count_time = rclcpp::Time(0.0);
+    if ( (now - last_clear_count_time).seconds() > 1.0 )
     {
         if ( one_min_count < 100 )
         {
-            ROS_WARN("IMU frequency seems lower than 100Hz, which is too low!");
+            RCLCPP_WARN(rclcpp::get_logger("factor_mpc"), "IMU frequency seems lower than 100Hz, which is too low!");
         }
         one_min_count = 0;
         last_clear_count_time = now;
@@ -251,9 +272,10 @@ State_Data_t::State_Data_t()
 {
 }
 
-void State_Data_t::feed(mavros_msgs::StateConstPtr pMsg)
+void State_Data_t::feed(mavros_msgs::msg::State::ConstSharedPtr pMsg)
 {
 
+    rcv_stamp = rclcpp::Clock().now();
     current_state = *pMsg;
 }
 
@@ -261,21 +283,21 @@ ExtendedState_Data_t::ExtendedState_Data_t()
 {
 }
 
-void ExtendedState_Data_t::feed(mavros_msgs::ExtendedStateConstPtr pMsg)
+void ExtendedState_Data_t::feed(mavros_msgs::msg::ExtendedState::ConstSharedPtr pMsg)
 {
     current_extended_state = *pMsg;
 }
 
 Command_Data_t::Command_Data_t()
 {
-    rcv_stamp = ros::Time(0);
+    rcv_stamp = rclcpp::Time(0);
 }
 
-void Command_Data_t::feed(quadrotor_msgs::PositionCommandConstPtr pMsg)
+void Command_Data_t::feed(factor_mpc_ctrl::msg::PositionCommand::ConstSharedPtr pMsg)
 {
 
     msg = *pMsg;
-    rcv_stamp = ros::Time::now();
+    rcv_stamp = rclcpp::Clock().now();
 
     p(0) = msg.position.x;
     p(1) = msg.position.y;
@@ -301,20 +323,20 @@ void Command_Data_t::feed(quadrotor_msgs::PositionCommandConstPtr pMsg)
     r(1) = msg.kv[1];
     r(2) = msg.kv[2];
 
-    yaw = uav_utils::normalize_angle(msg.yaw);
+    yaw = std::remainder(msg.yaw, 2*M_PI);
     yaw_rate = msg.yaw_dot;
 }
 
 Battery_Data_t::Battery_Data_t()
 {
-    rcv_stamp = ros::Time(0);
+    rcv_stamp = rclcpp::Time(0);
 }
 
-void Battery_Data_t::feed(sensor_msgs::BatteryStateConstPtr pMsg)
+void Battery_Data_t::feed(sensor_msgs::msg::BatteryState::ConstSharedPtr pMsg)
 {
 
     msg = *pMsg;
-    rcv_stamp = ros::Time::now();
+    rcv_stamp = rclcpp::Clock().now();
 
     double voltage = 0;
     for (size_t i = 0; i < pMsg->cell_voltage.size(); ++i)
@@ -326,20 +348,20 @@ void Battery_Data_t::feed(sensor_msgs::BatteryStateConstPtr pMsg)
     // volt = 0.8 * volt + 0.2 * pMsg->voltage; // Naive LPF
     percentage = pMsg->percentage;
 
-    static ros::Time last_print_t = ros::Time(0);
+    static rclcpp::Time last_print_t = rclcpp::Time(0);
     if (percentage > 0.05)
     {
-        if ((rcv_stamp - last_print_t).toSec() > 10)
+        if ((rcv_stamp - last_print_t).seconds() > 10)
         {
-            ROS_INFO("[JPCM] Voltage=%.3f, percentage=%.3f", volt, percentage);
+            RCLCPP_INFO(rclcpp::get_logger("factor_mpc"), "[FactorMPC] Voltage=%.3f, percentage=%.3f", volt, percentage);
             last_print_t = rcv_stamp;
         }
     }
     else
     {
-        if ((rcv_stamp - last_print_t).toSec() > 1)
+        if ((rcv_stamp - last_print_t).seconds() > 1)
         {
-            // ROS_ERROR("[JPCM] Dangerous! voltage=%.3f, percentage=%.3f", volt, percentage);
+            // RCLCPP_ERROR(rclcpp::get_logger("factor_mpc"), "[FactorMPC] Dangerous! voltage=%.3f, percentage=%.3f", volt, percentage);
             last_print_t = rcv_stamp;
         }
     }
@@ -347,13 +369,13 @@ void Battery_Data_t::feed(sensor_msgs::BatteryStateConstPtr pMsg)
 
 Takeoff_Land_Data_t::Takeoff_Land_Data_t()
 {
-    rcv_stamp = ros::Time(0);
+    rcv_stamp = rclcpp::Time(0);
 }
 
-void Takeoff_Land_Data_t::feed(quadrotor_msgs::TakeoffLandConstPtr pMsg)
+void Takeoff_Land_Data_t::feed(factor_mpc_ctrl::msg::TakeoffLand::ConstSharedPtr pMsg)
 {
     msg = *pMsg;
-    rcv_stamp = ros::Time::now();
+    rcv_stamp = rclcpp::Clock().now();
 
     triggered = true;
     takeoff_land_cmd = pMsg->takeoff_land_cmd;

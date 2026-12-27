@@ -1,0 +1,64 @@
+factor_mpc:
+  ros__parameters:
+    control:
+      frequency_hz: 100.0
+      mode: mpc  # mpc or dfbc
+      mass_kg: 0.908 # mass
+      max_manual_speed_mps: 1.0
+      max_tilt_deg: 80.0
+      body_rate_control: true
+      velocity_correction_tau_s: 0.0  # disabled, positive enables odometry consistency filter
+      body_frame_velocity: false  # true for body-frame odometry twist
+
+    rc:
+      required: true
+      reverse_roll: false
+      reverse_pitch: true
+      reverse_yaw: true
+      reverse_throttle: true
+
+    takeoff_land:
+      enabled: true
+      auto_arm: false
+      height_m: 0.5
+      speed_mps: 0.05
+
+    thrust:
+      hover_fraction: 0.23
+      min_fraction: 0.0
+      max_fraction: 0.60
+
+    timeout:
+      state_s: 3.0
+      odometry_s: 0.5
+      command_s: 0.1
+      imu_s: 0.5
+      battery_s: 0.5
+      rc_s: 0.5
+
+    dfbc:
+      position_gain: [8.0, 8.0, 10.0]
+      velocity_gain: [4.0, 4.0, 6.0]
+      attitude_gain: [6.0, 6.0, 4.0]
+      max_position_error_m: 0.5
+      max_velocity_error_mps: 1.0
+      rotor_drag: [0.0, 0.0, 0.0]
+      horizontal_thrust_loss: 0.0
+
+    mpc:
+      horizon_steps: 20
+      optimizer_iterations: 10
+      linear_drag_per_s: 0.0
+      # [body Z specific force in m/s², FLU body rates in rad/s]
+      control_min: [0.81, -3.0, -3.0, -1.0]
+      control_max: [19.81, 3.0, 3.0, 1.0]
+      initial_pose_sigma: 1.0e-3
+      initial_velocity_sigma: 1.0e-3
+      terminal_position_sigma: 0.02
+      terminal_rotation_sigma: 0.15
+      terminal_velocity_sigma: 0.3
+      specific_force_sigma: 0.35
+      angular_rate_sigma: 0.075
+      control_smoothness_sigma: 1.0
+      horizon_steps: 20
+

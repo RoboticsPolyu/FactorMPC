@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FactorMPC · SITL 飞行回放</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eff3f6;color:#162e42;font:14px system-ui,sans-serif;font-variant-numeric:tabular-nums}main{max-width:1240px;margin:auto;padding:22px}header,.bar,.legend{display:flex;align-items:center;gap:14px;flex-wrap:wrap}header{margin-bottom:18px}h1{font-size:21px;margin:0;letter-spacing:-.5px}small,#status{color:#5c7182}button,select{border:1px solid #cddbe4;border-radius:7px;background:white;color:inherit;font:inherit;padding:8px 12px;cursor:pointer}button{background:#16394d;color:white}select{margin-left:auto}section,article,.bar{background:white;border:1px solid #dce5ea;border-radius:12px;padding:15px}#stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}b{display:block;font-size:24px;margin-top:6px}.charts{margin:14px 0;display:grid;grid-template-columns:1.1fr 1fr;gap:12px}.map{grid-row:span 2}h2{font-size:14px;margin:0 0 6px}canvas{width:100%;height:181px;display:block}.map canvas{height:406px}input{flex:1;min-width:100px;accent-color:#008579}.legend{margin:14px 2px;color:#546d7f;font-size:13px}.hint{line-height:1.8;color:#546d7f;font-size:13px}.warn{color:#bf461d}#clock{min-width:126px}#phase{font-weight:600} @media(max-width:760px){main{padding:10px}.charts{display:block}.charts section{margin-bottom:8px}.map canvas{height:290px}#stats{grid-template-columns:1fr 1fr}select{margin-left:0}b{font-size:20px}}
+</style>
+<main>
+<header><h1>FactorMPC <span style="color:#008579">/</span> PX4 SITL</h1><span id="status"></span><select id="cases" aria-label="轨迹"></select></header>
+<div id="stats"><article>参考段 3D RMSE<b id="rms">—</b></article><article>参考段峰值<b id="peak">—</b></article><article>参考段最低高度<b id="minz">—</b></article><article>当前误差<b id="err">—</b></article></div>
+<div class="legend"><span style="color:#365ab1">┄┄ 参考</span><span style="color:#008579">━━ 里程计</span><span style="color:#c45122">┄┄ 0.5 m 保护 / 15 cm 目标</span><span id="run"></span></div>
+<div class="charts"><section class="map"><h2>水平轨迹 · 东 / 北（m）</h2><canvas id="xy"></canvas></section><section><h2>相对起飞地面高度（m）</h2><canvas id="alt"></canvas></section><section><h2>三维位置误差（cm）</h2><canvas id="dist"></canvas></section></div>
+<div class="bar"><button id="play">回放</button><input id="slider" aria-label="进度" type="range" min="0" max="1" value="1"><span id="clock"></span><span id="phase"></span><button id="follow">跟随最新</button></div>
+<p class="hint">浅绿色区间为 CSV 的 0–6 s。前三项按 CSV 时间每 10 ms 插值统计，缺失的尾段不补零。横轴为从对齐开始的实际秒数。实线取自 MAVROS 里程计。图中的 0.5 m 线标记当前设置，旧日志可能使用其他阈值。此页面只读，回放和暂停不会控制飞机。</p>
+</main>
+<script>
+const saved=/*RUNS*/null, $=id=>document.getElementById(id), teal='#008579',blue='#365ab1',orange='#c45122';
+let data=[],idx=0,playing=false,following=true,lastRun='',timer;
+const phaseName={align:'对齐',hover:'悬停',entry:'加速',exit:'减速',hold:'保持'};
+function loadCase(d){
+ if(lastRun!==d.run){following=true;playing=false;lastRun=d.run}
+ $('run').textContent=d.run+' · '+d.status;
+ if(!saved)$('cases').replaceChildren(new Option(d.name));
+ data=d.rows.map(a=>[...a,100*Math.hypot(a[3]-a[6],a[4]-a[7],a[5]-a[8])]);
+ const csv=data.filter(a=>a[1]==='csv'),seg=[];
+ let j=1;
+ for(let k=0;k<=600 && csv.length>1;k++){
+   const t=k/100;
+   while(j<csv.length && csv[j][2]<t)j++;
+   if(j>=csv.length)break;
+   const a=csv[j-1],b=csv[j],f=(t-a[2])/(b[2]-a[2]);
+   if(f<0 || !Number.isFinite(f))continue;
+   const z=a.map((v,i)=>i===1?v:v+(b[i]-v)*f);
+   z[9]=100*Math.hypot(z[3]-z[6],z[4]-z[7],z[5]-z[8]);seg.push(z)
+ }
+ const complete=seg.length&&seg.at(-1)[2]>=5.999&&seg[0][2]<.05;
+ $('status').textContent=(saved?'离线回放':'实时监视')+' · '+(complete?'参考段完整':seg.length?'参考段未完整':'等待参考段');
+ $('rms').textContent=seg.length?(Math.sqrt(seg.reduce((v,a)=>v+a[9]**2,0)/seg.length)).toFixed(2)+' cm':'—';
+ $('peak').textContent=seg.length?Math.max(...seg.map(a=>a[9])).toFixed(2)+' cm':'—';
+ $('minz').textContent=seg.length?Math.min(...seg.map(a=>a[8])).toFixed(3)+' m':'—';
+ $('slider').max=Math.max(0,data.length-1);idx=following?data.length-1:Math.min(idx,data.length-1);draw()
+}
+function plot(id,lines,limit){
+ const c=$(id),w=c.clientWidth,h=c.clientHeight,r=devicePixelRatio||1;c.width=w*r;c.height=h*r;
+ const g=c.getContext('2d');g.scale(r,r);g.font='12px system-ui';g.fillStyle='#667b8b';
+ if(!data.length){g.fillText('等待 CSV 对齐阶段…',24,50);return}
+ const W=w-60,H=h-36,map=id==='xy',base=data[0][0];
+ let xx=[],yy=[];for(const [a,b] of lines)for(const row of data){xx.push(row[a]-(map?0:base));yy.push(row[b])}
+ if(limit!==null)yy.push(limit,0);
+ let l=Math.min(...xx),u=Math.max(...xx),b=Math.min(...yy),t=Math.max(...yy);
+ let dx=Math.max(.5,u-l)*1.14,dy=Math.max(.3,t-b)*1.18;
+ if(map){let s=Math.max(dx/W,dy/H);dx=s*W;dy=s*H}
+ l=map?(l+u-dx)/2:0;b=(t+b-dy)/2;if(!map)dx=Math.max(1,u);
+ const X=v=>46+W*(v-l)/dx,Y=v=>h-24-H*(v-b)/dy;
+ const line=(x,y,x2,y2,color)=>{g.strokeStyle=color;g.beginPath();g.moveTo(x,y);g.lineTo(x2,y2);g.stroke()};
+ if(!map){let z=data.filter(a=>a[1]==='csv'&&a[2]>=0);if(z.length){g.fillStyle='#e9f7f2';g.fillRect(X(z[0][0]-base),12,X(z.at(-1)[0]-base)-X(z[0][0]-base),H)}}
+ g.fillStyle='#667b8b';for(let i=0;i<=4;i++){let x=l+i*dx/4,y=b+i*dy/4;
+ line(X(x),12,X(x),h-24,'#e0e9ef');line(46,Y(y),w-14,Y(y),'#e0e9ef');
+ g.textAlign='center';g.fillText(x.toFixed(1),X(x),h-5);g.textAlign='right';g.fillText(y.toFixed(id==='dist'?0:2),40,Y(y)+4)}
+ if(limit!==null){g.setLineDash([5,4]);line(46,Y(limit),w-14,Y(limit),orange);g.setLineDash([])}
+ for(const [a,k,color] of lines){const x=row=>X(row[a]-(map?0:base)),y=row=>Y(row[k]);
+ g.strokeStyle=color;g.lineWidth=2;g.setLineDash(color===blue?[6,4]:[]);g.beginPath();
+ for(let i=0;i<=(color===blue?data.length-1:idx);i++)g.lineTo(x(data[i]),y(data[i]));g.stroke();
+ g.setLineDash([]);g.fillStyle=color;g.beginPath();g.arc(x(data[idx]),y(data[idx]),4,0,Math.PI*2);g.fill()}
+}
+function draw(){
+ $('slider').value=Math.max(0,idx);$('play').textContent=playing?'暂停':'回放';
+ let row=data[idx];$('err').textContent=row?row[9].toFixed(2)+' cm':'—';
+ $('err').className=row&&row[9]>15?'warn':'';
+ $('phase').textContent=row?(row[1]==='csv'?(row[2]<0?'历史':'参考')+' '+row[2].toFixed(2)+' s':phaseName[row[1]]||row[1]):'';
+ $('clock').textContent=row?(row[0]-data[0][0]).toFixed(2)+' / '+(data.at(-1)[0]-data[0][0]).toFixed(2)+' s':'';
+ plot('xy',[[3,4,blue],[6,7,teal]],null);plot('alt',[[0,5,blue],[0,8,teal]],.5);plot('dist',[[0,9,teal]],15)
+}
+$('slider').oninput=e=>{following=playing=false;idx=Number(e.target.value);draw()};
+$('follow').onclick=()=>{following=true;playing=false;idx=data.length-1;draw()};
+$('play').onclick=()=>{if(!data.length)return;following=false;playing=!playing;if(idx===data.length-1)idx=0;
+ clearInterval(timer);let start=performance.now(),stamp=data[idx][0];draw();
+ timer=setInterval(()=>{if(!playing){clearInterval(timer);return}let t=stamp+(performance.now()-start)/1000;
+ while(idx+1<data.length&&data[idx+1][0]<=t)idx++;if(idx>=data.length-1)playing=false;draw()},40)};
+window.onresize=draw;
+if(saved){saved.forEach((d,i)=>$('cases').add(new Option(d.name,i)));$('cases').onchange=()=>loadCase(saved[+$('cases').value]);loadCase(saved[0])}
+else{async function poll(){try{loadCase(await (await fetch('/data')).json())}catch(e){$('status').textContent='连接中断 · 显示最近数据'}finally{setTimeout(poll,350)}}poll()}
+</script></html>

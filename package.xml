@@ -1,31 +1,22 @@
-<?xml version="1.0"?>
-<package>
-  <name>jpcm</name>
-  <version>0.0.0</version>
-  <description>A package to control multi-copters using PX4 platform</description>
+<package format="3">
+  <name>factor_mpc_ctrl</name>
+  <version>2.0.0</version>
+  <description>FactorMPC C++ flight controller</description>
   <maintainer email="iszhouxin@zju.edu.cn">uav</maintainer>
-
-  <license>GPLv3</license>
-  
-  <buildtool_depend>catkin</buildtool_depend>
-  <build_depend>roscpp</build_depend>
-  <build_depend>rospy</build_depend>
-  <build_depend>uav_utils</build_depend>
-  <build_depend>cmake_modules</build_depend>
-  <build_depend>geometry_msgs</build_depend>
-  <build_depend>quadrotor_msgs</build_depend>
-  <run_depend>roscpp</run_depend>
-  <run_depend>rospy</run_depend>
-  <run_depend>uav_utils</run_depend>
-  <run_depend>geometry_msgs</run_depend>
-  <run_depend>quadrotor_msgs</run_depend>
-  <run_depend>sensor_msgs</run_depend>
-  <run_depend>mavros</run_depend>
-
-
-  <!-- The export tag contains other, unspecified, tags -->
-  <export>
-    <!-- Other tools can request additional information be placed here -->
-
-  </export>
+  <license>GPL-3.0-only</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <buildtool_depend>rosidl_default_generators</buildtool_depend>
+  <exec_depend>rosidl_default_runtime</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <depend>rclcpp</depend>
+  <depend>std_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>mavros_msgs</depend>
+  <depend>gtsam</depend>
+  <member_of_group>rosidl_interface_packages</member_of_group>
+  <export><build_type>ament_cmake</build_type></export>
 </package>
