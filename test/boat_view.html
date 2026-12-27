@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FactorMPC · Boat replay</title>
+<style>
+*{box-sizing:border-box}body{background:#08151e;color:#e7f5fa;font:15px system-ui;margin:auto;padding:3vh 4vw;max-width:1180px}
+header,footer,.line{display:flex;align-items:center;justify-content:space-between;gap:14px}
+header{margin-bottom:18px}strong{font-size:21px}small,h2{color:#91acba;font:600 12px system-ui;letter-spacing:1.4px;text-transform:uppercase}
+main{display:grid;grid-template-columns:1fr 300px;gap:18px}
+section,aside,footer{background:#102532;border:1px solid #24404e;border-radius:16px}
+canvas{display:block;width:100%;height:min(66vh,680px);border-radius:16px}
+aside{padding:20px}h2{margin:0 0 12px}.line{margin:10px 0}b,time{font:16px monospace;color:#8debd9}
+hr{border:0;border-top:1px solid #284451;margin:21px 0}
+.bar{height:7px;background:#233f4d;position:relative;border-radius:5px}
+.bar:after{content:'';position:absolute;left:50%;height:100%;width:1px;background:white}
+i{position:absolute;height:100%;background:#61e1ca;border-radius:4px}
+footer{margin-top:16px;padding:12px}button,select{border:0;background:#224250;color:white;padding:10px;border-radius:8px;cursor:pointer}
+button{background:#6de2cd;color:#08232b;font-weight:bold;min-width:76px}input{flex:1;min-width:35px;accent-color:#6de2cd}
+time{white-space:nowrap;font-size:14px}p{color:#90afbe;font-size:13px;margin:12px 0 0}
+@media(max-width:760px){main{display:flex;flex-direction:column}canvas{height:85vw}aside{order:2}footer{flex-wrap:wrap;position:sticky;bottom:0}time{font-size:12px}small{font-size:10px}}
+</style>
+<header><strong>FactorMPC <span style="color:#6de2cd">/ Boat</span></strong><small>PX4 · OFFBOARD · SITL replay</small></header>
+<main>
+<section><canvas id="map" aria-label="North-up boat track and reference circle"></canvas></section>
+<aside>
+<h2>Circle tracking</h2>
+<div class="line"><span style="color:#ffc36a">┄ Reference</span><b id="radius"></b></div>
+<div class="line"><span>XY error</span><b id="err"></b></div>
+<div class="line"><span>EKF2 RMSE</span><b id="rms"></b></div>
+<hr><h2>PX4 estimator</h2>
+<div class="line">Surge<b id="v"></b></div>
+<div class="line">Yaw rate<b id="yaw"></b></div>
+<hr><h2>MPC commands</h2>
+<div class="line">Acceleration x<b id="ax"></b></div>
+<div class="line">Yaw rate z<b id="wz"></b></div>
+<hr><h2>PX4 motor commands</h2>
+<div class="line">Port · left<b id="left"></b></div><div class="bar"><i id="pl"></i></div>
+<div class="line">Starboard · right<b id="right"></b></div><div class="bar"><i id="pr"></i></div>
+<p>−1 &nbsp; · &nbsp; Center is zero &nbsp; · &nbsp; +1</p>
+</aside></main>
+<footer><button id="play">Pause</button><input id="seek" aria-label="Replay time" type="range" min="0" step=".01" value="0"><time id="clock"></time>
+<select id="speed" aria-label="Playback speed"><option value=".25">¼×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="5">5×</option></select></footer>
+<script>
+const rows=__BOAT_ROWS__, el=id=>document.getElementById(id);
+const map=el('map'), c=map.getContext('2d'), seek=el('seek'), play=el('play');
+const R=rows[0][1], end=rows[rows.length-1][0], tau=2*Math.PI;
+let extent=R, sum=0;
+for(const row of rows){
+  extent=Math.max(extent,Math.abs(row[3]),Math.abs(row[4]));
+  sum+=(row[1]-row[3])**2+(row[2]-row[4])**2;
+}
+el('radius').textContent=R.toFixed(2)+' m';
+el('rms').textContent=(100*Math.sqrt(sum/rows.length)).toFixed(2)+' cm';
+seek.max=end;
+let t=0, running=true, last=performance.now();
+function draw(){
+  let idx=0, high=rows.length-1;
+  while(high-idx>1){
+    const mid=Math.floor((idx+high)/2);
+    if(rows[mid][0]<=t)idx=mid;
+    else high=mid;
+  }
+  const a=rows[idx], b=rows[idx+1], f=(t-a[0])/(b[0]-a[0]);
+  const [,rx,ry,x,y,heading,v,yaw,ax,wz,L,S]=a.map((q,j)=>q+f*(b[j]-q));
+  const w=map.clientWidth,h=map.clientHeight,d=devicePixelRatio;
+  if(map.width!==Math.round(w*d)||map.height!==Math.round(h*d)){
+    map.width=Math.round(w*d);map.height=Math.round(h*d);
+  }
+  c.setTransform(d,0,0,d,w*d/2,h*d/2);
+  const k=Math.min(w,h)*.42/extent;
+  c.fillStyle='#0b202d';c.fillRect(-w/2,-h/2,w,h);
+  const grid=10**Math.ceil(Math.log10(24/k));
+  c.beginPath();
+  for(let i=0;i<=Math.max(w,h)/2;i+=grid*k){
+    for(const sign of [-1,1]){
+      c.moveTo(i*sign,-h/2);c.lineTo(i*sign,h/2);
+      c.moveTo(-w/2,i*sign);c.lineTo(w/2,i*sign);
+    }
+  }
+  c.strokeStyle='#193847';c.lineWidth=1;c.stroke();
+  c.fillStyle='#92abb9';c.font='12px system-ui';
+  c.fillText('↑ N',-w/2+18,26-h/2);c.fillText(grid+' m grid',-w/2+18,h/2-16);
+  c.beginPath();c.arc(0,0,k*R,0,tau);c.setLineDash([6,6]);c.strokeStyle='#ffc36a';c.lineWidth=2;c.stroke();c.setLineDash([]);
+  c.beginPath();c.moveTo(rows[0][3]*k,-rows[0][4]*k);
+  for(let j=1;j<=idx;j++)c.lineTo(rows[j][3]*k,-rows[j][4]*k);
+  c.lineTo(x*k,-y*k);c.strokeStyle='#51e4ce';c.lineWidth=3;c.stroke();
+  c.save();c.translate(k*x,-k*y);c.rotate(-heading);
+  for(const [side,F] of [[-1,L],[1,S]]){
+    c.fillStyle='#88dced88';c.fillRect(-13,side*6-1.5,-F*24,3);
+    c.fillStyle='#7593a6';c.fillRect(-14,side*6-2,6,4);
+  }
+  c.beginPath();c.moveTo(-11,-8);c.lineTo(5,-8);c.quadraticCurveTo(13,-6,19,0);
+  c.quadraticCurveTo(13,6,5,8);c.lineTo(-11,8);c.closePath();c.fillStyle='#e8ffff';c.fill();
+  c.fillStyle='#147781';c.fillRect(-6,-5,10,10);c.restore();
+  c.beginPath();c.arc(rx*k,-ry*k,6,0,tau);c.strokeStyle='#ffb64b';c.lineWidth=2;c.stroke();
+  for(const [id,value,unit] of [['err',100*Math.hypot(x-rx,y-ry),'cm'],['v',v,'m/s'],['yaw',yaw,'rad/s'],['ax',ax,'m/s²'],['wz',wz,'rad/s'],['left',L,''],['right',S,'']])
+    el(id).textContent=value.toFixed(2)+' '+unit;
+  for(const [id,F] of [['pl',L],['pr',S]]){
+    const s=el(id).style;
+    s.left=50+Math.min(0,F)*50+'%';s.width=Math.abs(F)*50+'%';
+    s.background=F<0?'#ff9875':'#61e1ca';
+  }
+  seek.value=t;el('clock').textContent=t.toFixed(1)+' / '+end.toFixed(1)+' s';
+}
+function toggle(on){running=on;play.textContent=on?'Pause':t>=end?'Replay':'Play'}
+play.onclick=()=>{if(t>=end)t=0;toggle(!running)};
+seek.oninput=()=>{t=+seek.value;toggle(false);draw()};
+window.onresize=draw;
+function frame(now){
+  if(running){
+    t=Math.min(end,t+(now-last)*.001*el('speed').value);
+    if(t>=end)toggle(false);
+    draw();
+  }
+  last=now;requestAnimationFrame(frame);
+}
+draw();requestAnimationFrame(frame);
+</script></html>

@@ -1,156 +1,73 @@
-[SITL 与实机操作手册](操作手册.md) · [六条 CSV 的交互回放](replay.html)
+# FactorMPC for a twin-propeller boat
 
-# FactorMPC for ROS 2 Jazzy
+[中文操作手册](操作手册.md) · [MPC parameters](config/boat_mpc.yaml) · [SITL runner](test/boat_sitl.py)
 
-The ROS 2 package `factor_mpc_ctrl` runs a C++ quadrotor controller with
-factor graph MPC or differential flatness control (DFBC). It uses external
-fused odometry, RC mode switches and online thrust estimation. The ROS 1
-fusion nodes, JPCM and obstacle factors are excluded from this build.
+FactorMPC tracks a circle using **PX4 v1.16 SITL and the official Gazebo Classic boat** (`gazebo-classic_boat`, airframe 1070). The default mission is one counterclockwise lap of radius 12 m at 1.5 m/s.
 
-## Build and test
+## Run on a configured host
 
-Install ROS 2 Jazzy, colcon, MAVROS messages and GTSAM development files.
-These commands assume a checkout at `~/factormpc_cpp_ws/src/FactorMPC`.
-The ROS package name stays `factor_mpc_ctrl` even if the directory changes.
+Use a simulation-only host. Disconnect hardware and telemetry bridges and stop other PX4 instances. The runner sends simulated manual inputs, requests OFFBOARD and arms the simulated boat.
+
+```bash
+cd ~/factormpc_cpp_ws
+source install/setup.bash
+~/ipn_sitl/env/bin/python src/FactorMPC/test/boat_sitl.py --view
+```
+
+The Gazebo Classic camera follows the boat. Omit `--view` for a headless run. To change the mission, pass `--radius` in metres, `--speed` in m/s and `--laps` as a positive integer. Speed must be in (0, 2] m/s and speed divided by radius must be below the configured yaw-rate limit.
+
+## First-time setup
+
+The commands assume a checkout at `~/factormpc_cpp_ws/src/FactorMPC` and the default isolated colcon install layout. The ROS 2 package is `factor_mpc_ctrl`.
+
+| Component | Prerequisite |
+|---|---|
+| Controller | ROS 2 Jazzy, colcon, C++17, MAVROS message headers and GTSAM development files |
+| PX4 | v1.16.0 built under `~/ipn_sitl/px4/build/px4_sitl_default`, including the generated MAVLink headers |
+| Python | `~/ipn_sitl/env/bin/python` with NumPy, Jinja2, pymavlink and pyulog |
+| Simulator | Gazebo Classic 11 in `~/ipn_sitl/gz11`, plus Make, pkg-config and curl |
+
+If the Gazebo environment is missing, these are the package versions used on the ARM64 test host.
+
+```bash
+micromamba create -p ~/ipn_sitl/gz11 -c conda-forge \
+  'gazebo=11.15.1=qt5origname*' libprotobuf=7.35.1 libboost-devel=1.90 tinyxml eigen=5.0.1
+```
+
+Build the controller, run the boat tests and compile the simulator plugins.
 
 ```bash
 cd ~/factormpc_cpp_ws
 source /opt/ros/jazzy/setup.bash
-MAKEFLAGS=-j3 colcon build --packages-select factor_mpc_ctrl --cmake-args -DCMAKE_BUILD_TYPE=Release -DGTSAM_DIR=/usr/lib/cmake/GTSAM
+MAKEFLAGS=-j2 colcon build --packages-select factor_mpc_ctrl \
+  --cmake-args -DCMAKE_BUILD_TYPE=Release
 source install/setup.bash
-ROS_DOMAIN_ID=169 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST python3 src/FactorMPC/test/ros2_smoke.py
+ctest --test-dir build/factor_mpc_ctrl -R '^boat_' --output-on-failure
+bash src/FactorMPC/test/build_classic_boat.sh
 ```
 
-If the checkout moved or was renamed, add `--cmake-clean-cache` before
-`--cmake-args` on the first rebuild to refresh the cached source path.
+The [plugin build script](test/build_classic_boat.sh) downloads the Gazebo Classic sources pinned by PX4 v1.16, verifies the archive and adapts the Boost.Asio API in build copies. The runner uses the official `boat.world` and `boat.sdf.jinja` from that archive.
 
-The smoke test remaps all vehicle endpoints to a private mock. It exercises
-hover, vertical and yaw commands, thrust and rate limits and input timeouts.
-It does not simulate vehicle dynamics. Validate in SITL before hardware use.
+## Control and configuration
 
-## PX4 software-in-the-loop test
+Gazebo models the hull, water forces, propellers and sensors. PX4 runs EKF2, closes the velocity and steering loops and allocates the two motor commands. The Python runner manages the processes, MAVLink connection and logs.
 
-Use an isolated simulation host with the existing `~/ipn_offboard` launcher,
-state predictor and `~/ipn_sitl` PX4 SIH installation. The scripts use localhost
-on ROS domain 181 and send synthetic RC inputs. Disconnect real flight
-controllers and run only one simulation at a time.
+The [C++ controller](app/boat_mpc.cpp) solves a 15-step horizon at 0.1 s per step. The [SE(2) factor](include/boat_mpc.hpp) computes longitudinal acceleration and yaw rate. The adapter estimates course from heading and nominal sideslip, then converts MPC commands into velocity setpoints for PX4.
 
-### Fly a CSV trajectory
+Edit [config/boat_mpc.yaml](config/boat_mpc.yaml) and restart the runner, or pass `--config /path/to/boat.yaml`. The runner reads the source YAML at startup. Pose weights apply to local x, y and yaw. All weights multiply residuals before squaring. Both command limits must be positive.
 
-From the workspace, run the following after building the controller.
+To check a single solve without launching Gazebo, supply time, x, y, course and speed on stdin. The two outputs are acceleration in m/s² and yaw rate in rad/s.
 
 ```bash
 cd ~/factormpc_cpp_ws
-bash src/FactorMPC/test/run_csv.sh Tracking_half_moon 1.0
+source install/setup.bash
+echo '0 12 0 1.57 0' | ros2 run factor_mpc_ctrl boat_mpc 12 1.5 0.1 \
+  --ros-args --params-file src/FactorMPC/config/boat_mpc.yaml \
+  -p limits.acceleration_x_mps2:=1.0
 ```
 
-Choose any filename stem in [outdoor/with_history](outdoor/with_history).
-Only the original playback speed (1.0) is supported. The runner starts PX4,
-takes off, enters OFFBOARD, follows the trajectory and returns to POSCTL
-before landing. It restores the simulator's `MIS_TAKEOFF_ALT` during cleanup.
+## Verify a run
 
-Check for a zero exit code, `landed and disarmed` in `flight.log` and
-`complete` in `reference_error.csv` in the printed `log/sitl-*` directory.
-The summary measures 3D position error against the reference at 601 points
-from 0 to 6 seconds. It reports RMS, 95th percentile and maximum in cm.
-Coverage alone does not establish tracking accuracy. To recompute the
-summary, replace `RUN_ID` with the suffix printed by the runner.
+The runner prints a new `log/gazebo-classic-boat-*` directory. Open `circle.html` for replay and `circle.csv` for samples. Inspect `gazebo.log`, `px4.log`, `boat_mpc.log` and `log/*/*.ulg` for simulator, firmware and controller diagnostics.
 
-```bash
-python3 src/FactorMPC/test/reference_error.py log/sitl-RUN_ID
-```
-
-See `csv_track.csv` for the samples and `profile.json` for run overrides.
-`Tracking_eight_figure` automatically loads [its tuned profile](test/eight_profile.json).
-
-### Run the 25 cm step test
-
-```bash
-cd ~/factormpc_cpp_ws
-bash src/FactorMPC/test/sitl.sh
-```
-
-The step test overrides
-hover and maximum thrust fractions to 0.4905 and 1.0, enables body-frame
-velocity and sets linear drag to 1.0/s. PX4 handles takeoff and landing.
-A synthetic RC switch selects OFFBOARD and a 25 cm eastward position step.
-The test checks the final 40 command samples against a 10 cm 3D RMS limit,
-then checks displacement after command loss against a 20 cm limit.
-The 1 m abort radius is measured from the prestream start. Raw MAVROS local
-odometry, controller outputs and mode transitions are under `log/sitl-*/`.
-These checks use estimated position, not simulator ground truth.
-
-### Horizon tracking error
-
-The step test sets `control.velocity_correction_tau_s` to 0.25 s. This adds
-a low-pass estimate of the difference between position increments per second
-and reported world velocity. The normal launch default is zero (disabled).
-Use `SITL_TAU=0 bash src/FactorMPC/test/sitl.sh` to compare without it.
-The filter relies on monotonic odometry measurement timestamps and resets on
-gaps or jumps. Verify it separately before enabling with another estimator.
-
-The test sets `FACTOR_MPC_TRACE` to a fresh CSV path. For each solve,
-step 0 is input odometry. The remaining steps propagate the bounded control sequence
-from that odometry and compare the result to the stage references in ENU.
-Logging is synchronous and disabled outside the test unless explicitly set.
-Use the following commands from the workspace for complete step trials.
-
-```bash
-python3 src/FactorMPC/test/horizon_errors.py log/sitl-RUN_ID
-python3 src/FactorMPC/test/plot_horizon.py log/sitl-RUN_ID
-```
-
-Replace the example path with one or more run directories. The scripts
-use the first four seconds of the 25 cm command, including the transient.
-Each prediction contributes its squared Euclidean position error. The
-plots compare predictions with the reference, not future measurements.
-The separate measured RMSE uses raw MAVROS positions throughout the command.
-The original final-40-sample 10 cm check remains in the flight runner.
-
-## Launch
-
-```bash
-source ~/factormpc_cpp_ws/install/setup.bash
-ros2 launch factor_mpc_ctrl factor_mpc.launch.py odom:=/vicon/odom
-```
-
-Use `config:=/absolute/path/to/factor_mpc.yaml` to override the installed
-startup parameters. The node prestreams MAVROS attitude targets even in manual
-mode once FCU, odometry, IMU and required RC inputs arrive. Run only one
-setpoint publisher. RC channel 9 selects hover, channel 6 enables commands
-and channel 8 retains the original reboot switch. Auto-arm defaults to false.
-
-- Supply ENU position and world-from-FLU attitude. Velocity defaults to world
-  coordinates. Set `control.body_frame_velocity` for body-frame twist.
-- Publish `factor_mpc_ctrl/msg/PositionCommand` on `/position_cmd` after
-  entering hover. Use SI units and radians. The solver projects position,
-  velocity, acceleration and yaw rate across the horizon at the control period.
-- `/takeoff_land` uses `factor_mpc_ctrl/msg/TakeoffLand` (1 takeoff, 2 land).
-  `/debugPx4ctrl` uses `factor_mpc_ctrl/msg/Px4ctrlDebug`.
-- The solver adapts IPN_MPC's `apps/terminal_thrust_gyro_setpoint_mpc.cpp`
-  using its `factor_mpc` implementation for distro GTSAM. It uses terminal
-  thrust/gyro factors, LQR terminal information, warm starts and bounded
-  coordinate descent in place of the simulator's gtsam_unstable QP solver.
-  The first control is specific force and three FLU body rates. Check the
-  thrust calibration, actuator bounds and estimator response for your vehicle.
-
-## Acknowledgments
-
-This project builds on ZJU-FAST-Lab’s Fast-Drone-250, GTSAM and ROS.
-
-## Citation
-
-If you use this work in your research, please consider citing:
-
-```bibtex
-@ARTICLE{11082016,
-  author={Yang, Peiwen and Wen, Weisong and Bai, Shiyu and Hsu, Li-Ta},
-  journal={IEEE Transactions on Vehicular Technology},
-  title={Tightly Joined Positioning and Control Model for Unmanned Aerial Vehicles Based on Factor Graph Optimization},
-  year={2025},
-  volume={},
-  number={},
-  pages={1-15},
-  keywords={Uncertainty;Autonomous aerial vehicles;Vehicle dynamics;Aerodynamics;Global navigation satellite system;Trajectory;Cost function;Motion control;Covariance matrices;Pipelines;Positioning;Model predictive control (MPC);Dynamic model;Factor graph optimization (FGO);Joint optimization;Positioning uncertainty, Unmanned aerial vehicles (UAV)},
-  doi={10.1109/TVT.2025.3589556}}
-```
+A successful run enters OFFBOARD, disarms and prints `PASS`. The runner checks both motor channels for activity. It requires XY RMSE below 0.30 m, final XY error below 0.15 m and absolute lap-count error below 0.05 turns. Position errors compare EKF2 estimates with the time-matched reference over the full tracking interval, including acceleration from rest.

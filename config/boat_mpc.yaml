@@ -1,0 +1,11 @@
+boat_mpc:
+  ros__parameters:
+    weights:
+      # Residual multipliers, before squaring in the least-squares cost.
+      pose: [5.0, 5.0, 3.0]  # local x, y, yaw
+      surge: 2.5
+      control_magnitude: 0.2
+      control_smoothness: 0.65
+    limits:
+      acceleration_x_mps2: 1.5
+      yaw_rate_z_radps: 0.9
