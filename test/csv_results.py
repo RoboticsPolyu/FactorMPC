@@ -1,13 +1,14 @@
-"""CSV tracking metrics from the C++ controller's SIH runner."""
+"""CSV tracking metrics from the C++ controller's Gazebo runner."""
 from pathlib import Path
 import sys
 import csv
 import numpy as np
 from csv_reference import Reference
+from reference_interval import reference_path
 
 def analyze(folder):
-    name=(folder/'source.txt').read_text().strip()
-    path=Path(__file__).resolve().parent.parent/'outdoor'/'with_history'/name
+    path=reference_path(folder)
+    name=path.name
     info=(folder/'flight.log').read_text()
     scale=float(info.split('h0 low hover scale')[1].splitlines()[0].split()[-1])
     ref=Reference(path,scale)

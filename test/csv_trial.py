@@ -1,4 +1,5 @@
 import os
+import subprocess
 import time
 import numpy as np
 from csv_reference import blend, fill, MIN_HEIGHT_M
@@ -13,14 +14,24 @@ def fly(ref, ground, mon, pos, rc, rc_pub, cmd, cmd_pub, proc, out):
     hover[2] = ground+ref.hover
     hover[12] = ref.values[0,12]
     ref.place(initial[:2],ground)
-    entry,exit_path,stop = ref.transitions(hover)
+    # Move the visual to the same ENU origin without blocking control updates.
+    if (out / "default.sdf").exists():
+        x, y = initial[:2]
+        pose = f'name: "csv_reference", position: {{x: {x}, y: {y}, z: 0}}, orientation: {{w: 1}}'
+        env = dict(os.environ, GZ_PARTITION="factor_s500_" + os.environ["IPN_SIM_PID"], GZ_IP="127.0.0.1")
+        with (out / "reference_pose.log").open("w") as result:
+            subprocess.Popen(["gz", "service", "-s", "/world/default/set_pose",
+                              "--reqtype", "gz.msgs.Pose", "--reptype", "gz.msgs.Boolean",
+                              "--timeout", "3000", "--req", pose], env=env,
+                             stdout=result, stderr=subprocess.STDOUT)
+    exit_path, stop = ref.exit_transition(hover)
     # Preview the known command across segment boundaries. The clock,
     # safety checks, plotted reference and scoring remain at the current time.
-    def segment(name,duration,fun,following=None):
+    def segment(name,duration,fun):
         start = time.monotonic()
         deadline = start
+        t = 0.0
         while True:
-            t = min(time.monotonic()-start,duration)
             x = fun(t)
             xyz = pos()
             if (proc.poll() is not None or mon.state.mode!='OFFBOARD' or
@@ -28,11 +39,7 @@ def fly(ref, ground, mon, pos, rc, rc_pub, cmd, cmd_pub, proc, out):
                 print(f'STOP {name} Z={xyz[2]-ground:.3f} m, distance={np.linalg.norm(xyz-x[:3]):.3f} m')
                 raise RuntimeError(f'{name} abort {t:.3f} ref={x[:3]} odom={xyz}')
             rc_pub.publish(rc)
-            future = t + ref.preview
-            desired = x
-            if ref.preview and following is not None:
-                desired = fun(future) if future <= duration else following(future-duration)
-            fill(cmd,desired)
+            fill(cmd,x)
             cmd.header.stamp = mon.get_clock().now().to_msg()
             cmd_pub.publish(cmd)
             ts = ref.time[0]+t*ref.scale if name=='csv' else t
@@ -43,14 +50,14 @@ def fly(ref, ground, mon, pos, rc, rc_pub, cmd, cmd_pub, proc, out):
             while time.monotonic()<deadline:
                 import rclpy
                 rclpy.spin_once(mon,timeout_sec=max(0,deadline-time.monotonic()))
+            t = min(time.monotonic()-start, duration)
         print(name,duration,'end',pos()-x[:3],flush=True)
     segment('align',3.,blend(initial,hover,3.))
-    segment('hover',3.,lambda t:hover,entry)
+    segment('hover',3.,lambda t:hover)
     if np.linalg.norm(pos()-hover[:3])>.35:
         raise RuntimeError('hover outside tolerance')
-    segment('entry',ref.lead,entry,ref.at)
-    segment('csv',ref.duration,ref.at,exit_path)
-    segment('exit',ref.lead,exit_path,lambda t:stop)
+    segment('csv',ref.duration,ref.at)
+    segment('exit',ref.lead,exit_path)
     segment('hold',2.,lambda t:stop)
     log.close()
     rc.channels[5] = 1000

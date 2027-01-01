@@ -1,4 +1,4 @@
-"""PX4 SIH only. Run via sitl.sh on the Jazzy target."""
+"""PX4 Gazebo only. Run via sitl.sh on the Jazzy target."""
 import os
 import json
 import signal
@@ -7,8 +7,9 @@ import time
 from pathlib import Path
 
 import numpy as np
+import yaml
 import rclpy
-from ament_index_python.packages import get_package_prefix, get_package_share_directory
+from ament_index_python.packages import get_package_prefix
 from mavros_msgs.msg import RCIn, AttitudeTarget
 from geometry_msgs.msg import PoseStamped
 from factor_mpc_ctrl.msg import PositionCommand
@@ -90,8 +91,11 @@ def run(phase, duration):
 try:
     ground = mon.settle()[2]
     if ref:
+        (out / ref.path.name).write_bytes(ref.path.read_bytes())
         (out/'source.txt').write_text(ref.path.name)
-        shell(f'param set MIS_TAKEOFF_ALT {ref.hover:.8f}')
+        # Allow altitude to settle before aligning to a low, level reference.
+        takeoff = 2.5 if np.ptp(ref.values[:, 2]) < 1e-6 else ref.hover
+        shell(f'param set MIS_TAKEOFF_ALT {takeoff:.8f}')
         time.sleep(.3)
     shell('commander takeoff')
     mon.wait(lambda: mon.state.armed and mon.ext.landed_state == 2, 20)
@@ -101,37 +105,19 @@ try:
     origin = pos()
     pkg = 'factor_mpc_ctrl'
     exe = Path(get_package_prefix(pkg))/'lib'/pkg/'controller'
-    config = Path(get_package_share_directory(pkg))/'config/factor_mpc.yaml'
-    os.environ["FACTOR_MPC_LOG"] = str(out/"mpc.csv")
+    config = out/'factor_mpc.yaml'
+    mode = yaml.safe_load(config.read_text())['factor_mpc']['ros__parameters']['control']['mode']
+    os.environ["FACTOR_MPC_LOG"] = str(out/f"{mode}.csv")
     os.environ["FACTOR_MPC_TRACE"] = str(out/"prediction.csv")
-    params = {'control.velocity_correction_tau_s': 0.25, 'mpc.linear_drag_per_s': 1.0}
-    if ref and ref.path.stem == 'Tracking_eight_figure' and os.getenv('SITL_PROFILE', 'tuned') in ('tuned', 'experimental'):
-        params.update(json.loads(Path(__file__).with_name('eight_profile.json').read_text()))
-    if 'SITL_TAU' in os.environ:
-        params['control.velocity_correction_tau_s'] = float(os.environ['SITL_TAU'])
-    if os.getenv('SITL_MPC'):
-        keys = ['terminal_position_sigma', 'terminal_velocity_sigma', 'terminal_rotation_sigma',
-                'angular_rate_sigma', 'specific_force_sigma']
-        values = list(map(float, os.environ['SITL_MPC'].split(',')))
-        assert len(values) == len(keys)
-        params.update({'mpc.'+key:value for key,value in zip(keys,values)})
-    if os.getenv('SITL_PROFILE') == 'dfbc':
-        params = {'control.mode': 'dfbc', 'control.velocity_correction_tau_s': 0.2}
-    preview = float(params.pop('preview_s', 0.))
-    if not 0 <= preview <= .12:
-        raise ValueError('Invalid CSV preview interval')
+    profile = {'config': config.name}
     if ref:
-        ref.preview = preview
-    extra = [item for key,value in params.items() for item in ('-p',f'{key}:={value}')]
-    (out/'overrides.txt').write_text(' '.join(extra))
-    (out/'profile.json').write_text(json.dumps(dict(params,preview_s=preview),indent=2))
-    print('SITL overrides',params)
+        profile['reference_attitude'] = 'csv'
+    (out/'profile.json').write_text(json.dumps(profile, indent=2))
+    print('SITL controller configuration', config)
     proc = subprocess.Popen([exe, '--ros-args', '--params-file', config,
-        '-r', '/vicon/odom:=/ipn/state', '-r', '/mavros/rc/in:=/sitl/rc',
+        '-r', '/vicon/odom:=/mavros/local_position/odom', '-r', '/mavros/rc/in:=/sitl/rc',
         '-r', '/traj_start_trigger:=/sitl/traj_start_trigger',
-        '-r', '/position_cmd:=/sitl/cmd', '-r', '/takeoff_land:=/sitl/takeoff_land',
-        '-p', 'control.body_frame_velocity:=true', '-p', 'thrust.hover_fraction:=0.4905',
-        '-p', 'thrust.max_fraction:=1.0'] + extra, stdout=(out/'controller.log').open('w'), stderr=subprocess.STDOUT)
+        '-r', '/position_cmd:=/sitl/cmd', '-r', '/takeoff_land:=/sitl/takeoff_land'], stdout=(out/'controller.log').open('w'), stderr=subprocess.STDOUT)
     # Start timing only after DDS discovery and the first setpoint.
     timer = mon.create_timer(0.02, lambda: rc_pub.publish(rc))
     mon.wait(lambda: bool(outputs), 10)
@@ -168,8 +154,6 @@ try:
         assert np.mean(err**2) < .1**2
         assert np.max(np.linalg.norm(hold-hold[0], axis=1)) < .2
 finally:
-    if ref:
-        shell("param set MIS_TAKEOFF_ALT " + os.environ['PREVIOUS_TAKEOFF_ALT'])
     if proc and proc.poll() is None:
         proc.send_signal(signal.SIGINT)
         proc.wait(timeout=5)

@@ -1,8 +1,9 @@
-"""Compare original-time and window-aligned 0..6 s tracking on 1x SITL logs."""
+"""Compare original-time and window-aligned tracking on 1x SITL logs."""
 import csv
 import sys
 from pathlib import Path
 import numpy as np
+from reference_interval import FIXED_SHIFT_S, reference_end
 
 def read(path):
     with path.open() as f:
@@ -20,7 +21,7 @@ def evaluate(folder):
     flight=read(folder/'csv_track.csv')
     ref=[r for r in flight if r['phase']=='csv']
     t=array(ref,['t_s']).ravel()
-    grid=np.arange(601)/100
+    grid=np.arange(round(reference_end(folder)*100)+1)/100
     target=interp(grid,t,array(ref,['rx','ry','rz']))
     wall=interp(grid,t,array(ref,['unix'])).ravel()
     stamps=array(flight,['unix']).ravel()
@@ -29,18 +30,30 @@ def evaluate(folder):
     # Match each actual window head to its original command. Require a unique match.
     def key(r):
         return tuple(float(r['r'+k]) for k in 'xyz')
-    lookup={key(r):float(r['t_s']) for r in ref}
-    if len(lookup)!=len(ref):
-        raise ValueError("Repeated reference positions require command IDs")
-    pairs=[(lookup[key(r)],r) for r in m if key(r) in lookup]
+    # A closed circle visits the same position at both endpoints.
+    sent = {}
+    for i, row in enumerate(ref):
+        sent.setdefault(key(row), []).append(i)
+    matches = {}
+    for row in m:
+        candidates = sent.get(key(row))
+        if not candidates:
+            continue
+        stamp = float(row['first_stamp'])
+        i = min(candidates, key=lambda idx: abs(stamp - float(ref[idx]['unix'])))
+        gap = abs(stamp - float(ref[i]['unix']))
+        if i not in matches or gap < matches[i][0]:
+            matches[i] = (gap, row)
+    pairs = [(t[i], matches[i][1]) for i in sorted(matches)]
+    if not pairs:
+        raise ValueError('No matching MPC command samples')
     times=np.array([p[0] for p in pairs])
     rows=[p[1] for p in pairs]
     span=array(rows,['last_stamp']).ravel()-array(rows,['first_stamp']).ravel()
-    delay=np.median(span)
-    print('matched',len(rows),'of',len(ref),'median window (ms)',round(delay*1000,3))
+    print('matched',len(rows),'of',len(ref),'median window (ms)',round(np.median(span)*1000,3), "fixed shift (ms)", FIXED_SHIFT_S*1000)
     estimates={
         'raw':interp(grid,t,array(ref,'xyz')),
-        'shifted':interp(wall+delay,stamps,xyz),
+        'shifted':interp(wall+FIXED_SHIFT_S,stamps,xyz),
         'window_head':interp(grid,times,array(rows,'xyz'))}
     print('method,rmse_cm,p95_cm,max_cm')
     errors=[]

@@ -1,0 +1,7 @@
+run,source,drag,saved_mpc_peak_deg,paper_mpc_rms_deg,measured_paper_rms_deg,measured_mpc_rms_deg,fixed_shift_ms,aligned_paper_rms_deg,aligned_mpc_rms_deg,thrust_axis_rms_deg,aligned_axis_rms_deg,position_rmse_cm,shifted_rmse_cm,window_ms,peak_cmd_wz
+sitl-30wSuxIS,Avoidance_eight_figure.csv,1.0,9.33933e-09,12.7399,25.8554,22.852,200.0,19.9081,20.9615,17.0308,15.2269,35.2676,31.7117,200.002,0.906128
+sitl-ziEvhJrj,Avoidance_eight_figure.csv,1.0,9.33933e-09,12.7399,24.5037,21.6628,200.0,17.4678,18.7385,16.892,13.911,37.1908,26.0923,200.0,0.783965
+sitl-sN9ZdIce,Tracking_eight_figure.csv,1.0,9.42539e-09,15.1965,20.788,18.2257,200.0,15.2333,16.574,16.3697,15.124,36.1642,33.7447,199.995,1.0
+sitl-XPwo8yFS,Avoidance_eight_figure.csv,1.0,9.33933e-09,12.7399,25.6199,22.423,200.0,18.3562,19.0084,18.0855,14.3487,38.6972,27.3306,200.005,1.0
+sitl-LFq3xARB,Tracking_eight_figure.csv,1.0,9.42539e-09,15.1965,19.8507,17.5411,200.0,14.2693,16.2672,15.7002,14.8045,32.698,36.3403,200.002,0.634483
+sitl-VXD8HiEq,Tracking_half_moon.csv,1.0,9.41565e-09,10.4358,9.15537,10.6972,200.0,7.48942,10.2493,10.3732,9.97883,15.7955,26.3382,200.004,0.11165

@@ -40,10 +40,10 @@ gtsam::Rot3 thrustAlignedRotation(const gtsam::Vector3& force, double yaw) {
 }
 
 Control trajectoryControl(const UAVFactor::DynamicsState& current,
-                          const UAVFactor::DynamicsState& next, double dt, double gravity, double drag) {
+                          const UAVFactor::DynamicsState& next, double dt, double gravity) {
     Control control;
     const gtsam::Vector3 force = current.pose.rotation().unrotate(
-        (next.velocity - current.velocity) / dt + drag * current.velocity + gravity * gtsam::Vector3::UnitZ());
+        (next.velocity - current.velocity) / dt + gravity * gtsam::Vector3::UnitZ());
     control(0) = force.z();
     control.tail<3>() =
         gtsam::Rot3::Logmap(current.pose.rotation().between(next.pose.rotation())) / dt;
@@ -57,9 +57,8 @@ Solve make_solver(const MpcConfig &config) {
     using gtsam::symbol_shorthand::V;
     using gtsam::symbol_shorthand::X;
     const std::size_t horizon = config.horizon_steps;
-    // Optional feedforward for linear drag F/m = -k*v (SIH quad).
-    const double drag = config.linear_drag_per_s;
     const double dt = config.dt;
+    const double drag = config.linear_drag_per_s;
     gtsam::Vector4 control_max = config.control_max;
     gtsam::Vector4 control_min = config.control_min;
     const auto initial_pose_noise = gtsam::noiseModel::Isotropic::Sigma(
@@ -69,20 +68,24 @@ Solve make_solver(const MpcConfig &config) {
     gtsam::Vector9 tracking_sigmas;
     tracking_sigmas <<
         gtsam::Vector3::Constant(config.terminal_position_sigma),
-        gtsam::Vector3::Constant(config.terminal_rotation_sigma),
+        config.terminal_rotation_sigma, config.terminal_rotation_sigma, config.terminal_rotation_sigma_z,
         gtsam::Vector3::Constant(config.terminal_velocity_sigma);
+    gtsam::Vector9 end_sigmas;
+    end_sigmas <<
+        gtsam::Vector3::Constant(config.terminal_position_sigma_end),
+        config.terminal_rotation_sigma_end, config.terminal_rotation_sigma_end, config.terminal_rotation_sigma_z_end,
+        gtsam::Vector3::Constant(config.terminal_velocity_sigma_end);
     const auto tracking_noise = gtsam::noiseModel::Diagonal::Sigmas(tracking_sigmas);
     const gtsam::Vector4 control_sigmas = controlSigmas(
         config.specific_force_sigma,
         config.angular_rate_sigma);
     const auto control_noise = gtsam::noiseModel::Diagonal::Sigmas(control_sigmas);
-    const gtsam::Matrix9 tracking_information =
-        tracking_sigmas.cwiseInverse().cwiseAbs2().asDiagonal();
+    const gtsam::Matrix9 end_information =
+        end_sigmas.cwiseInverse().cwiseAbs2().asDiagonal();
     const gtsam::Matrix4 control_information =
         control_sigmas.cwiseInverse().cwiseAbs2().asDiagonal();
     const UAVFactor::LqrTerminalWeight terminal_weight =
-        UAVFactor::computeBodyControlTerminalWeight(
-            dt, tracking_information, control_information, 9.81);
+        UAVFactor::computeBodyControlTerminalWeight(dt, end_information, control_information, 9.81, 1.0e-12, 10000, drag);
     const auto terminal_noise =
         gtsam::noiseModel::Gaussian::Information(terminal_weight.information);
     const auto smoothness_noise = gtsam::noiseModel::Isotropic::Sigma(
@@ -107,26 +110,24 @@ Solve make_solver(const MpcConfig &config) {
             throw std::invalid_argument("Expected horizon + 1 reference samples");
         const double yaw = window.front().yaw;
         const Rot3 heading = Rot3::Yaw(-yaw);
-        UAVFactor::DynamicsState state{Pose3(heading * Rot3(q), heading.rotate(p)),
-                                       heading.rotate(v)};
+        UAVFactor::DynamicsState state{Pose3(heading * Rot3(q), heading.rotate(p)), heading.rotate(v)};
         std::vector<UAVFactor::DynamicsState> refs(horizon + 1);
         for (size_t k = 0; k <= horizon; ++k) {
             const auto &des = window[k];
             const Vector3 velocity = heading.rotate(des.v);
-            const Vector3 force = heading.rotate(des.a) + drag * velocity + Vector3(0, 0, 9.81);
-            if (!force.allFinite() || force.z() <= 0)
-                throw std::invalid_argument("Reference needs positive vertical force");
-            refs[k].pose = Pose3(thrustAlignedRotation(force, des.yaw - yaw), heading.rotate(des.p));
+            // The CSV quaternion is body-to-world. Express it in the same
+            // heading frame as the measured state, exactly once.
+            Rot3 attitude;
+            if (des.has_orientation) {
+                attitude = heading * Rot3(des.q);
+            } else {
+                const Vector3 force = heading.rotate(des.a) + Vector3(0, 0, 9.81);
+                if (!force.allFinite() || force.z() <= 0)
+                    throw std::invalid_argument("Reference needs positive vertical force");
+                attitude = thrustAlignedRotation(force, des.yaw - yaw);
+            }
+            refs[k].pose = Pose3(attitude, heading.rotate(des.p));
             refs[k].velocity = velocity;
-        }
-        // Freeze drag at each measured reference velocity. The existing factor
-        // predicts free flight, so add the integrated losses to its targets.
-        std::vector<Vector3> lost_p(horizon+1, Vector3::Zero());
-        std::vector<Vector3> lost_v(horizon+1, Vector3::Zero());
-        for (size_t k = 0; k < horizon; ++k) {
-            const Vector3 dv = drag * refs[k].velocity * dt;
-            lost_p[k+1] = lost_p[k] + (lost_v[k] + 0.5 * dv) * dt;
-            lost_v[k+1] = lost_v[k] + dv;
         }
         gtsam::NonlinearFactorGraph graph;
         graph.add(gtsam::PriorFactor<gtsam::Pose3>(X(0), state.pose, initial_pose_noise));
@@ -142,21 +143,19 @@ Solve make_solver(const MpcConfig &config) {
             const auto& set_point = refs[j];
             graph.add(MeasurementFactor(
                 X(0), V(0), control_prefix,
-                Pose3(set_point.pose.rotation(), set_point.pose.translation() + lost_p[j]),
-                set_point.velocity + lost_v[j], dt,
-                j == horizon ? terminal_noise : tracking_noise));
+                set_point.pose,
+                set_point.velocity, dt,
+                j == horizon ? terminal_noise : tracking_noise, 9.81, drag));
         }
         for (std::size_t k = 0; k < horizon; ++k) {
-            const auto& reference_start = refs[k];
-            const auto& reference_end = refs[k+1];
-            const gtsam::Vector4 reference_control =
-                trajectoryControl(reference_start, reference_end, dt, 9.81, drag);
-            graph.add(gtsam::PriorFactor<gtsam::Vector4>(U(k), reference_control,
-                control_noise));
+            // Body-frame rates and specific thrust are invariant to the world yaw transform.
+            const auto &input = window[k].reference_control;
+            const Control reference_control = input ? *input
+                : trajectoryControl(refs[k], refs[k+1], dt, 9.81);
+            graph.add(gtsam::PriorFactor<gtsam::Vector4>(U(k), reference_control, control_noise));
             if (cold_start) warm_start[k] = reference_control;
             if (k > 0)
-                graph.add(gtsam::BetweenFactor<gtsam::Vector4>(
-                    U(k - 1), U(k), gtsam::Vector4::Zero(), smoothness_noise));
+                graph.add(gtsam::BetweenFactor<gtsam::Vector4>(U(k - 1), U(k), gtsam::Vector4::Zero(), smoothness_noise));
         }
 
         gtsam::Values initial_values;
@@ -164,8 +163,7 @@ Solve make_solver(const MpcConfig &config) {
         initial_values.insert(V(0), state.velocity);
         for (std::size_t k = 0; k < horizon; ++k)
             initial_values.insert(U(k), warm_start[k]);
-        gtsam::Values result =
-            gtsam::LevenbergMarquardtOptimizer(graph, initial_values, optimizer_params).optimize();
+        gtsam::Values result = gtsam::LevenbergMarquardtOptimizer(graph, initial_values, optimizer_params).optimize();
         // Ubuntu GTSAM lacks gtsam_unstable. Refine infeasible LM results
         // with box-constrained coordinate descent on the linearized graph.
         Ordering order;
@@ -196,8 +194,7 @@ Solve make_solver(const MpcConfig &config) {
             warm_start[k]=(base+delta).segment<4>(9+4*k);
         const Vector4 u0 = warm_start.front();
         for (const auto& u : warm_start) {
-            if (!u.allFinite() || (u.array() < control_min.array()-1e-8).any() ||
-                (u.array() > control_max.array()+1e-8).any())
+            if (!u.allFinite() || (u.array() < control_min.array()-1e-8).any() || (u.array() > control_max.array()+1e-8).any())
                 throw std::runtime_error("Invalid bounded control");
         }
         // Optional SITL diagnostics. Roll out the bounded sequence before shifting
@@ -217,9 +214,9 @@ Solve make_solver(const MpcConfig &config) {
                 std::chrono::system_clock::now().time_since_epoch()).count();
             auto predicted = state;
             for (size_t j = 0; j <= horizon; ++j) {
-                if (j) predicted = MeasurementFactor::propagate(predicted, warm_start[j-1], dt, 9.81);
+                if (j) predicted = MeasurementFactor::propagate(predicted, warm_start[j-1], dt, 9.81, drag);
                 const auto ref = heading.unrotate(refs[j].pose.translation());
-                const auto xyz = heading.unrotate(predicted.pose.translation() - lost_p[j]);
+                const auto xyz = heading.unrotate(predicted.pose.translation());
                 trace << stamp << ',' << j << ',' << j*dt << ','
                       << ref.x() << ',' << ref.y() << ',' << ref.z() << ','
                       << xyz.x() << ',' << xyz.y() << ',' << xyz.z() << ','

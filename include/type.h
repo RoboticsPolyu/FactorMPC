@@ -6,6 +6,7 @@
 #define __TYPE_H__
 
 #include <Eigen/Dense>
+#include <optional>
 #include "input.h"
 
 struct Desired_State_t
@@ -15,7 +16,9 @@ struct Desired_State_t
 	Eigen::Vector3d v;
 	Eigen::Vector3d a;
 	Eigen::Vector3d j;
-	Eigen::Quaterniond q;
+	Eigen::Quaterniond q = Eigen::Quaterniond::Identity();
+	bool has_orientation = false;
+	std::optional<Eigen::Vector4d> reference_control;  // [T/m, wx, wy, wz]
 	Eigen::Vector3d w = Eigen::Vector3d::Zero();
 	double yaw;
 	double yaw_rate;

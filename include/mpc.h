@@ -14,7 +14,12 @@ struct MpcConfig {
     double initial_velocity_sigma;
     double terminal_position_sigma;
     double terminal_rotation_sigma;
+    double terminal_rotation_sigma_z;
     double terminal_velocity_sigma;
+    double terminal_position_sigma_end;
+    double terminal_rotation_sigma_end;
+    double terminal_rotation_sigma_z_end;
+    double terminal_velocity_sigma_end;
     double specific_force_sigma;
     double angular_rate_sigma;
     double control_smoothness_sigma;

@@ -20,7 +20,6 @@ inline double get_yaw_from_quaternion(const Eigen::Quaterniond &q) {
 }
 
 #include "PX4CtrlParam.h"
-// #include "PX4CtrlFSM.h"
 
 
 class RC_Data_t
@@ -75,7 +74,6 @@ public:
     acc[0] = msg.accel.linear.x;
     acc[1] = msg.accel.linear.y;
     acc[2] = msg.accel.linear.z;
-    // std::cout << "acc: [ " << acc.x() << ", " << acc.y() << ", " << acc.z() << " ]" << std::endl;
   }
 };
 
@@ -97,12 +95,10 @@ public:
   Eigen::Vector3d velocity_correction = Eigen::Vector3d::Zero();
   int64_t previous_stamp = 0;
 
-  // std::mutex odom_mutex;
 
   Odom_Data_t();
   void feed(nav_msgs::msg::Odometry::ConstSharedPtr pMsg);
 
-  // void feed(nav_msgs::msg::Odometry::ConstSharedPtr pMsg, PX4CtrlFSM* fsm);
 };
 
 class Imu_Data_t

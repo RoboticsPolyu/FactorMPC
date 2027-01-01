@@ -1,4 +1,5 @@
 #include "PX4CtrlParam.h"
+#include <cmath>
 #include <rclcpp/rclcpp.hpp>
 
 Parameter_t::Parameter_t(rclcpp::Node &node)
@@ -48,18 +49,27 @@ Parameter_t::Parameter_t(rclcpp::Node &node)
     mpc.horizon_steps = node.declare_parameter("mpc.horizon_steps", 12);
     mpc.optimizer_iterations = node.declare_parameter("mpc.optimizer_iterations", 3);
     mpc.linear_drag_per_s = node.declare_parameter("mpc.linear_drag_per_s", 0.0);
+    if (!std::isfinite(mpc.linear_drag_per_s) || mpc.linear_drag_per_s < 0)
+        throw std::invalid_argument("mpc.linear_drag_per_s");
     mpc.control_min = vector4("mpc.control_min", {0.81, -3.0, -3.0, -1.0});
     mpc.control_max = vector4("mpc.control_max", {19.81, 3.0, 3.0, 1.0});
     mpc.initial_pose_sigma = node.declare_parameter("mpc.initial_pose_sigma", 1.0e-3);
     if (!(mpc.initial_pose_sigma > 0)) throw std::invalid_argument("mpc.initial_pose_sigma");
     mpc.initial_velocity_sigma = node.declare_parameter("mpc.initial_velocity_sigma", 1.0e-3);
     if (!(mpc.initial_velocity_sigma > 0)) throw std::invalid_argument("mpc.initial_velocity_sigma");
-    mpc.terminal_position_sigma = node.declare_parameter("mpc.terminal_position_sigma", 0.018);
-    if (!(mpc.terminal_position_sigma > 0)) throw std::invalid_argument("mpc.terminal_position_sigma");
-    mpc.terminal_rotation_sigma = node.declare_parameter("mpc.terminal_rotation_sigma", 0.15);
-    if (!(mpc.terminal_rotation_sigma > 0)) throw std::invalid_argument("mpc.terminal_rotation_sigma");
-    mpc.terminal_velocity_sigma = node.declare_parameter("mpc.terminal_velocity_sigma", 0.16);
-    if (!(mpc.terminal_velocity_sigma > 0)) throw std::invalid_argument("mpc.terminal_velocity_sigma");
+    auto positive_sigma = [&node](const std::string &name, double fallback) {
+        const double value = node.declare_parameter(name, fallback);
+        if (!std::isfinite(value) || value <= 0) throw std::invalid_argument(name);
+        return value;
+    };
+    mpc.terminal_position_sigma = positive_sigma("mpc.terminal_position_sigma", 0.018);
+    mpc.terminal_rotation_sigma = positive_sigma("mpc.terminal_rotation_sigma", 0.15);
+    mpc.terminal_rotation_sigma_z = positive_sigma("mpc.terminal_rotation_sigma_z", mpc.terminal_rotation_sigma);
+    mpc.terminal_velocity_sigma = positive_sigma("mpc.terminal_velocity_sigma", 0.16);
+    mpc.terminal_position_sigma_end = positive_sigma("mpc.terminal_position_sigma_end", mpc.terminal_position_sigma);
+    mpc.terminal_rotation_sigma_end = positive_sigma("mpc.terminal_rotation_sigma_end", mpc.terminal_rotation_sigma);
+    mpc.terminal_rotation_sigma_z_end = positive_sigma("mpc.terminal_rotation_sigma_z_end", mpc.terminal_rotation_sigma_z);
+    mpc.terminal_velocity_sigma_end = positive_sigma("mpc.terminal_velocity_sigma_end", mpc.terminal_velocity_sigma);
     mpc.specific_force_sigma = node.declare_parameter("mpc.specific_force_sigma", 0.35);
     if (!(mpc.specific_force_sigma > 0)) throw std::invalid_argument("mpc.specific_force_sigma");
     mpc.angular_rate_sigma = node.declare_parameter("mpc.angular_rate_sigma", 0.075);

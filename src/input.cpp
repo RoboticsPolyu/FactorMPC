@@ -95,10 +95,6 @@ void RC_Data_t::feed(mavros_msgs::msg::RCIn::ConstSharedPtr pMsg)
     else
         toggle_reboot = false;
 
-    //std::cout << "mode: [ " << mode << " ]" << std::endl;
-    //std::cout << "gear: [ " << gear << " ]" << std::endl;
-    // std::cout << "is hover mode: " << is_hover_mode << std::endl;
-    // std::cout << "is command mode: " << is_command_mode << std::endl;
 
     last_mode = mode;
     last_gear = gear;
@@ -145,7 +141,6 @@ void Odom_Data_t::feed(nav_msgs::msg::Odometry::ConstSharedPtr pMsg)
     msg = *pMsg;
     rcv_stamp = now;
     recv_new_msg = true;
-// std::cout << "rcv_stamp - " << rcv_stamp.toNSec() << std::endl;
 
     const auto &pose = msg.pose.pose;
     const auto &twist = msg.twist.twist;
@@ -296,6 +291,22 @@ Command_Data_t::Command_Data_t()
 void Command_Data_t::feed(factor_mpc_ctrl::msg::PositionCommand::ConstSharedPtr pMsg)
 {
 
+    if (pMsg->has_control) {
+        const auto &rates = pMsg->body_rates;
+        if (!std::isfinite(pMsg->thrust_per_mass) || pMsg->thrust_per_mass < 0 ||
+            !std::isfinite(rates.x) || !std::isfinite(rates.y) || !std::isfinite(rates.z)) {
+            RCLCPP_WARN(rclcpp::get_logger("factor_mpc"), "Ignoring invalid reference control");
+            return;
+        }
+    }
+    if (pMsg->has_orientation) {
+        const auto &q = pMsg->orientation;
+        const double norm2 = q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w;
+        if (!std::isfinite(norm2) || norm2 < 1e-12) {
+            RCLCPP_WARN(rclcpp::get_logger("factor_mpc"), "Ignoring invalid command quaternion");
+            return;
+        }
+    }
     msg = *pMsg;
     rcv_stamp = rclcpp::Clock().now();
 
@@ -345,7 +356,6 @@ void Battery_Data_t::feed(sensor_msgs::msg::BatteryState::ConstSharedPtr pMsg)
     }
     volt = 0.8 * volt + 0.2 * voltage; // Naive LPF, cell_voltage has a higher frequency
 
-    // volt = 0.8 * volt + 0.2 * pMsg->voltage; // Naive LPF
     percentage = pMsg->percentage;
 
     static rclcpp::Time last_print_t = rclcpp::Time(0);
@@ -361,7 +371,6 @@ void Battery_Data_t::feed(sensor_msgs::msg::BatteryState::ConstSharedPtr pMsg)
     {
         if ((rcv_stamp - last_print_t).seconds() > 1)
         {
-            // RCLCPP_ERROR(rclcpp::get_logger("factor_mpc"), "[FactorMPC] Dangerous! voltage=%.3f, percentage=%.3f", volt, percentage);
             last_print_t = rcv_stamp;
         }
     }

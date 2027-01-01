@@ -10,7 +10,7 @@
 <div class="legend"><span style="color:#365ab1">┄┄ 参考</span><span style="color:#008579">━━ 里程计</span><span style="color:#c45122">┄┄ 0.5 m 保护 / 15 cm 目标</span><span id="run"></span></div>
 <div class="charts"><section class="map"><h2>水平轨迹 · 东 / 北（m）</h2><canvas id="xy"></canvas></section><section><h2>相对起飞地面高度（m）</h2><canvas id="alt"></canvas></section><section><h2>三维位置误差（cm）</h2><canvas id="dist"></canvas></section></div>
 <div class="bar"><button id="play">回放</button><input id="slider" aria-label="进度" type="range" min="0" max="1" value="1"><span id="clock"></span><span id="phase"></span><button id="follow">跟随最新</button></div>
-<p class="hint">浅绿色区间为 CSV 的 0–6 s。前三项按 CSV 时间每 10 ms 插值统计，缺失的尾段不补零。横轴为从对齐开始的实际秒数。实线取自 MAVROS 里程计。图中的 0.5 m 线标记当前设置，旧日志可能使用其他阈值。此页面只读，回放和暂停不会控制飞机。</p>
+<p class="hint">浅绿色区间为 CSV 从 0 s 到结束的参考段。前三项按 CSV 时间每 10 ms 插值统计，缺失的尾段不补零。横轴为从对齐开始的实际秒数。实线取自 MAVROS 里程计。图中的 0.5 m 线标记当前设置，旧日志可能使用其他阈值。此页面只读，回放和暂停不会控制飞机。</p>
 </main>
 <script>
 const saved=/*RUNS*/null, $=id=>document.getElementById(id), teal='#008579',blue='#365ab1',orange='#c45122';
@@ -23,7 +23,7 @@ function loadCase(d){
  data=d.rows.map(a=>[...a,100*Math.hypot(a[3]-a[6],a[4]-a[7],a[5]-a[8])]);
  const csv=data.filter(a=>a[1]==='csv'),seg=[];
  let j=1;
- for(let k=0;k<=600 && csv.length>1;k++){
+ for(let k=0;k<=Math.round(d.end*100) && csv.length>1;k++){
    const t=k/100;
    while(j<csv.length && csv[j][2]<t)j++;
    if(j>=csv.length)break;
@@ -32,7 +32,7 @@ function loadCase(d){
    const z=a.map((v,i)=>i===1?v:v+(b[i]-v)*f);
    z[9]=100*Math.hypot(z[3]-z[6],z[4]-z[7],z[5]-z[8]);seg.push(z)
  }
- const complete=seg.length&&seg.at(-1)[2]>=5.999&&seg[0][2]<.05;
+ const complete=seg.length&&seg.at(-1)[2]>=d.end-.001&&seg[0][2]<.05;
  $('status').textContent=(saved?'离线回放':'实时监视')+' · '+(complete?'参考段完整':seg.length?'参考段未完整':'等待参考段');
  $('rms').textContent=seg.length?(Math.sqrt(seg.reduce((v,a)=>v+a[9]**2,0)/seg.length)).toFixed(2)+' cm':'—';
  $('peak').textContent=seg.length?Math.max(...seg.map(a=>a[9])).toFixed(2)+' cm':'—';

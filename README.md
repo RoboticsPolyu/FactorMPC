@@ -1,4 +1,4 @@
-[SITL 与实机操作手册](操作手册.md) · [六条 CSV 的交互回放](replay.html)
+[SITL 与实机操作手册](操作手册.md)
 
 # FactorMPC for ROS 2 Jazzy
 
@@ -30,10 +30,41 @@ It does not simulate vehicle dynamics. Validate in SITL before hardware use.
 
 ## PX4 software-in-the-loop test
 
-Use an isolated simulation host with the existing `~/ipn_offboard` launcher,
-state predictor and `~/ipn_sitl` PX4 SIH installation. The scripts use localhost
-on ROS domain 181 and send synthetic RC inputs. Disconnect real flight
-controllers and run only one simulation at a time.
+Gazebo Harmonic runs the physics and sensors for a Holybro S500 approximation.
+The launcher uses PX4 v1.16.0 with its Holybro S500 airframe defaults and
+Gazebo motor outputs. The model assumes a 500 mm diagonal, 0.908 kg total
+mass and 10-inch props. Inertia and propulsion are estimates. The sensor
+and motor plugins come from PX4's Gazebo model submodule.
+
+Use an isolated host with the existing ~/ipn_offboard SITL
+helpers, MAVROS, and ~/ipn_sitl/env with PX4 build dependencies and pymavlink.
+Disconnect hardware before running synthetic RC. Run one simulation at a time.
+Build once with the Jazzy Gazebo vendor packages available to CMake.
+
+```bash
+cd ~/ipn_sitl/px4
+source /opt/ros/jazzy/setup.bash
+source ../env/bin/activate
+cmake -S . -B build/factor_gz -G Ninja -DCONFIG=px4_sitl_default
+cmake --build build/factor_gz -j4 --target px4
+deactivate
+cd ~/factormpc_cpp_ws
+bash src/FactorMPC/test/sitl.sh
+```
+
+The last command runs an automatic flight test on localhost, ROS domain 181.
+The desktop launcher uses OGRE and Qt X11 on systems with DISPLAY set.
+This avoids an OGRE 2 startup freeze on Parallels. The camera requests
+follow mode for the S500. The window closes when the test ends.
+The ground grid has 1 m cells with heavier lines every 5 m. A blue line
+shows the 3D CSV reference, excluding takeoff, braking and landing.
+It starts at the nominal origin and shifts to the measured hover XY before
+playback. The preview uses up to 201 samples. Control uses the full CSV.
+
+![S500 following the blue reference above the 1 m Gazebo grid](gazebo.png)
+Set `HEADLESS=1` to skip the GUI. Set `PX4_BUILD` to an absolute path
+to use another Gazebo-enabled PX4 build. Each run stores the generated
+`s500/model.sdf`, PX4 parameters and logs in its own output directory.
 
 ### Fly a CSV trajectory
 
@@ -45,14 +76,18 @@ bash src/FactorMPC/test/run_csv.sh Tracking_half_moon 1.0
 ```
 
 Choose any filename stem in [outdoor/with_history](outdoor/with_history).
-Only the original playback speed (1.0) is supported. The runner starts PX4,
+Only the original playback speed (1.0) is supported.
+After alignment and a 3 s hover, the six moving-start trajectories
+accelerate from rest for 4 s before the original CSV begins. The circle
+already starts at rest. Outdoor flights retain their existing maneuver.
+The runner starts PX4,
 takes off, enters OFFBOARD, follows the trajectory and returns to POSCTL
-before landing. It restores the simulator's `MIS_TAKEOFF_ALT` during cleanup.
+before landing.
 
 Check for a zero exit code, `landed and disarmed` in `flight.log` and
 `complete` in `reference_error.csv` in the printed `log/sitl-*` directory.
-The summary measures 3D position error against the reference at 601 points
-from 0 to 6 seconds. It reports RMS, 95th percentile and maximum in cm.
+The summary measures 3D position error against the reference every 10 ms
+from zero to the last CSV timestamp. It reports RMS, 95th percentile and maximum in cm.
 Coverage alone does not establish tracking accuracy. To recompute the
 summary, replace `RUN_ID` with the suffix printed by the runner.
 
@@ -60,8 +95,71 @@ summary, replace `RUN_ID` with the suffix printed by the runner.
 python3 src/FactorMPC/test/reference_error.py log/sitl-RUN_ID
 ```
 
-See `csv_track.csv` for the samples and `profile.json` for run overrides.
-`Tracking_eight_figure` automatically loads [its tuned profile](test/eight_profile.json).
+See `csv_track.csv` for samples and `factor_mpc.yaml` in the run directory for the exact controller configuration. All trajectories use the same configuration.
+
+### Generate and check the six hover approaches
+
+From the FactorMPC repository, with NumPy, SciPy and PyYAML installed, run
+
+```bash
+python3 test/generate_transition.py
+python3 test/test_transition.py
+```
+
+The generator writes 100 Hz CSVs to `outdoor/with_transition/`. To change
+the duration, add `--duration 5 --output-dir /tmp/approaches` and fly a
+generated file with `bash test/run_csv.sh /tmp/approaches/Tracking_half_moon.csv`.
+The standard `run_csv.sh` command generates a fresh 4 s approach in the run
+folder and checks it against the installed controller limits before launch.
+
+The default approach starts at −5.9 s with zero velocity, acceleration and
+jerk. It matches the first source state at −1.9 s and retains the original
+history and 0–6 s command samples. Total playback is 11.9 s. The approach
+moves forward from hover, translating the rest of the path in XY. Check
+the resulting footprint for clearance. There is no obstacle collision check.
+Some paths decelerate at the join, so speed can peak just before it.
+
+The generator computes attitude only for the approach using acceleration,
+gravity and ZYX yaw. It preserves the source CSV rows, including quaternions.
+The publisher interpolates `qx,qy,qz,qw` along the shortest arc and sets
+`PositionCommand.has_orientation` and `orientation` (body FLU to world ENU).
+MPC transforms this attitude into its local heading frame. Yaw-only
+commands retain the thrust-based fallback. At 1× speed the publisher also
+sets `has_control`, `thrust_per_mass` (m/s²) and `body_rates` (FLU rad/s)
+from the CSV. MPC uses these values for the control prior and cold start.
+Between samples the four components are interpolated on the same clock as
+the position. Commands without these inputs use adjacent reference states
+to derive the prior. The optimizer still enforces the configured limits.
+Drag still affects MPC
+translation and thrust prediction. Rebuild and restart all publishers
+and subscribers after changing the PositionCommand message definition.
+The launch check covers tilt, specific force, and body rates through the
+first source interval. The subsequent original commands can exceed these
+limits. Simulated tracking errors and motor saturation require separate review.
+
+### Fly a 30-second circle
+
+Run `bash src/FactorMPC/test/run_csv.sh Tracking_circle` from the workspace.
+For level trajectories, SITL requests a 2.5 m takeoff before aligning to 1 m.
+The reference starts at hover and makes one counterclockwise lap around a
+centre 5 m west of the start. Peak reference speed is 2.29 m/s. Height is 1 m above the sampled ground and
+yaw stays at zero. All 3,001 samples from 0 through 30 s are included.
+Velocity, acceleration and jerk are zero at both ends. To regenerate it,
+run `python3 src/FactorMPC/test/generate_circle.py --radius 5`.
+
+### Plot a CSV flight
+
+From the workspace, run `python3 src/FactorMPC/test/plot_flight.py --show`
+with NumPy and Matplotlib installed. Pass a run directory such as
+`log/sitl-RUN_ID` to select an older flight. Omit `--show` for headless use.
+The script saves trajectory, position, velocity and orientation PNGs in
+the run's `plots/` directory.
+
+Plots cover CSV playback including negative history time. Position uses
+the aligned reference and MAVROS odometry from `csv_track.csv`. Velocity
+and attitude compare the saved run CSV with the controller's state estimates
+in `mpc.csv` or `dfbc.csv`. Velocity and orientation plots shift measured samples left by 200 ms. Position and trajectory plots use the original timestamps. CSV runs save plots automatically. Older DFBC runs without controller telemetry produce only trajectory and position plots. For generated approaches, orientation comes
+from the saved CSV quaternion. Angles are unwrapped in degrees.
 
 ### Run the 25 cm step test
 
@@ -70,9 +168,7 @@ cd ~/factormpc_cpp_ws
 bash src/FactorMPC/test/sitl.sh
 ```
 
-The step test overrides
-hover and maximum thrust fractions to 0.4905 and 1.0, enables body-frame
-velocity and sets linear drag to 1.0/s. PX4 handles takeoff and landing.
+The SITL controller reads `/mavros/local_position/odom` directly with `control.body_frame_velocity: true`. SITL copies `config/factor_mpc.yaml` from the source tree at startup. The transition generator and controller share this snapshot. Check the velocity frame and thrust calibration before running. PX4 handles takeoff and landing.
 A synthetic RC switch selects OFFBOARD and a 25 cm eastward position step.
 The test checks the final 40 command samples against a 10 cm 3D RMS limit,
 then checks displacement after command loss against a 20 cm limit.
@@ -82,10 +178,7 @@ These checks use estimated position, not simulator ground truth.
 
 ### Horizon tracking error
 
-The step test sets `control.velocity_correction_tau_s` to 0.25 s. This adds
-a low-pass estimate of the difference between position increments per second
-and reported world velocity. The normal launch default is zero (disabled).
-Use `SITL_TAU=0 bash src/FactorMPC/test/sitl.sh` to compare without it.
+Set `control.velocity_correction_tau_s` in YAML to a positive time constant to filter the difference between position increments per second and reported world velocity. Zero disables the filter.
 The filter relies on monotonic odometry measurement timestamps and resets on
 gaps or jumps. Verify it separately before enabling with another estimator.
 

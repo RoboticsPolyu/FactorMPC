@@ -25,7 +25,8 @@ LqrTerminalWeight computeAccelerationGyroTerminalWeight(
 LqrTerminalWeight computeBodyControlTerminalWeight(
     double dt, const gtsam::Matrix9& state_information,
     const gtsam::Matrix& control_information, double gravity,
-    double tolerance, std::size_t maximum_iterations) {
+    double tolerance, std::size_t maximum_iterations, double drag) {
+    if (!std::isfinite(drag) || drag < 0) throw std::invalid_argument("Invalid linear drag");
     if (control_information.rows() != 4 && control_information.rows() != 6)
         throw std::invalid_argument("Expected four or six controls");
     if (dt <= 0.0 || tolerance <= 0.0 || maximum_iterations == 0)
@@ -35,7 +36,8 @@ LqrTerminalWeight computeBodyControlTerminalWeight(
 
     // Level hover: d(R f)/d theta = -[g e_z]x.
     gtsam::Matrix9 A = gtsam::Matrix9::Identity();
-    A.block<3, 3>(0, 6) = dt * gtsam::Matrix3::Identity();
+    A.block<3, 3>(0, 6) = dt * (1.0 - 0.5 * drag * dt) * gtsam::Matrix3::Identity();
+    A.block<3, 3>(6, 6) *= 1.0 - drag * dt;
     gtsam::Matrix3 tilt = gtsam::Matrix3::Zero();
     tilt(0, 1) = gravity;
     tilt(1, 0) = -gravity;

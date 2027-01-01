@@ -1,7 +1,0 @@
-name,status,n,end_s,rmse_cm,p95_cm,max_cm,min_z_m,max_source_gap_ms
-Tracking_eight_figure.csv,complete,601,6.0,18.824,30.939,39.431,0.768,21.791
-Tracking_half_moon.csv,complete,601,6.0,18.624,33.128,35.499,1.06,25.526
-Tracking_spiral_outward.csv,complete,601,6.0,19.406,30.406,34.441,0.874,29.863
-Avoidance_eight_figure.csv,complete,601,6.0,24.191,37.193,42.066,0.836,24.768
-Avoidance_half_moon.csv,partial,424,4.23,37.248,88.753,109.275,0.307,32.871
-Avoidance_spiral_outward.csv,complete,601,6.0,44.903,81.817,87.418,0.502,39.143

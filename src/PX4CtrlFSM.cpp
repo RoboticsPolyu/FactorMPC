@@ -3,7 +3,7 @@
 using namespace std;
 
 
-PX4CtrlFSM::PX4CtrlFSM(Parameter_t &param_, Controller &controller_) : param(param_), controller(controller_) /*, thrust_curve(thrust_curve_)*/
+PX4CtrlFSM::PX4CtrlFSM(Parameter_t &param_, Controller &controller_) : param(param_), controller(controller_)
 {
 	state = MANUAL_CTRL;
 	hover_pose.setZero();
@@ -190,7 +190,6 @@ void PX4CtrlFSM::process()
 				RCLCPP_INFO(rclcpp::get_logger("factor_mpc"), "\033[32m[FactorMPC] TRIGGER sent, allow user command.\033[32m");
 			}
 
-			// cout << "des.p=" << des.p.transpose() << endl;
 		}
 
 		break;
@@ -306,16 +305,10 @@ void PX4CtrlFSM::process()
 		break;
 	}
 
-	// Eigen::Vector3d linear_acc
-	//	= acc_data.acc + _state.q.inverse().toRotationMatrix()* Eigen::Vector3d(0, 0, param.gra);
-	// imu_data.a = linear_acc;
-
 	// STEP2: estimate thrust model
 	if (state == AUTO_HOVER || state == CMD_CTRL)
 	{
-		// controller.estimateThrustModel(imu_data.a, bat_data.volt, param);
 		controller.estimateThrustModel(_imu_data.a, param);
-		// controller.set_hover_thrust(hover_thrust);
 	}
 
 	// STEP3: solve and update new control commands
@@ -353,8 +346,6 @@ void PX4CtrlFSM::process()
 
 	// STEP5: Detect if the drone has landed
 	land_detector(state, des, _state);
-	// cout << takeoff_land.landed << " ";
-	// fflush(stdout);
 
 	// STEP6: Clear flags beyound their lifetime
 	rc_data.enter_hover_mode = false;
@@ -440,7 +431,18 @@ Desired_State_t PX4CtrlFSM::get_cmd_des()
 	des.a = cmd_data.a;
 	des.j = cmd_data.j;
 	des.w = cmd_data.w;
-	des.q = gtsam::Rot3::Expmap(cmd_data.r).toQuaternion();
+	if (cmd_data.msg.has_control) {
+		const auto &rates = cmd_data.msg.body_rates;
+		des.reference_control.emplace(cmd_data.msg.thrust_per_mass, rates.x, rates.y, rates.z);
+	}
+	des.has_orientation = cmd_data.msg.has_orientation;
+	if (des.has_orientation) {
+		const auto &q = cmd_data.msg.orientation;
+		des.q = Eigen::Quaterniond(q.w, q.x, q.y, q.z).normalized();
+	} else if (cmd_data.r.allFinite() && !cmd_data.r.isZero()) {
+		des.q = gtsam::Rot3::Expmap(cmd_data.r).toQuaternion();
+		des.has_orientation = true;
+	}
 	des.yaw = cmd_data.yaw;
 	des.yaw_rate = cmd_data.yaw_rate;
 	des.rcv_stamp = cmd_data.rcv_stamp;
@@ -472,9 +474,6 @@ Desired_State_t PX4CtrlFSM::get_takeoff_land_des(const double speed)
 {
 	rclcpp::Time now = rclcpp::Clock().now();
 	double delta_t = (now - takeoff_land.toggle_takeoff_land_time).seconds() - (speed > 0 ? AutoTakeoffLand_t::MOTORS_SPEEDUP_TIME : 0); // speed > 0 means takeoff
-	// takeoff_land.last_set_cmd_time = now;
-
-	// takeoff_land.start_pose(2) += speed * delta_t;
 
 	Desired_State_t des;
 	des.p = takeoff_land.start_pose.head<3>() + Eigen::Vector3d(0, 0, speed * delta_t);
@@ -509,15 +508,12 @@ void PX4CtrlFSM::set_hov_with_rc()
 	if (hover_pose(2) < -0.3)
 		hover_pose(2) = -0.3;
 
-	// if (param.print_dbg)
-	// {
-	 	static unsigned int count = 0;
-	 	if (count++ % 100 == 0)
-	 	{
-	 		cout << "hover_pose=" << hover_pose.transpose() << endl;
-	 		cout << "ch[0~3]=" << rc_data.ch[0] << " " << rc_data.ch[1] << " " << rc_data.ch[2] << " " << rc_data.ch[3] << endl;
-	 	}
-	// }
+	static unsigned int count = 0;
+	if (count++ % 100 == 0)
+	{
+		cout << "hover_pose=" << hover_pose.transpose() << endl;
+		cout << "ch[0~3]=" << rc_data.ch[0] << " " << rc_data.ch[1] << " " << rc_data.ch[2] << " " << rc_data.ch[3] << endl;
+	}
 }
 
 void PX4CtrlFSM::set_start_pose_for_takeoff_land(const Odom_Data_t &odom)
@@ -546,30 +542,11 @@ bool PX4CtrlFSM::cmd_is_received(const rclcpp::Time &now_time)
     return (now_time - cmd_data.rcv_stamp).seconds() < param.msg_timeout.cmd;
 }
 
-bool PX4CtrlFSM::bat_is_received(const rclcpp::Time &now_time)
-{
-    std::lock_guard<std::mutex> lock(bat_data_mutex);
-    return (now_time - bat_data.rcv_stamp).seconds() < param.msg_timeout.bat;
-}
-
 bool PX4CtrlFSM::odom_is_received(const rclcpp::Time &now_time, const Odom_Data_t &odom)
 {
     std::lock_guard<std::mutex> lock(odom_data_mutex);
     return (now_time - odom.rcv_stamp).seconds() < param.msg_timeout.odom;
 }
-
-bool PX4CtrlFSM::recv_new_odom()
-{
-    std::lock_guard<std::mutex> lock(odom_data_mutex);
-    if (odom_data.recv_new_msg)
-    {
-        odom_data.recv_new_msg = false;
-        return true;
-    }
-    return false;
-}
-
-
 
 void PX4CtrlFSM::publish_bodyrate_ctrl(const Controller_Output_t &thr_bodyrate_u, const rclcpp::Time &stamp)
 {

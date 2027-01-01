@@ -1,8 +1,9 @@
-"""Evaluate the 0..6 s source interval only, using the same grid as the viewer."""
+"""Evaluate the nonnegative source interval only, using the same grid as the viewer."""
 import csv
 import sys
 from pathlib import Path
 import numpy as np
+from reference_interval import reference_end
 
 
 def summary(file):
@@ -14,7 +15,8 @@ def summary(file):
     a = np.array([[float(r[k]) for k in keys] for r in raw])
     if not np.isfinite(a).all() or (np.diff(a[:,0])<=0).any():
         raise ValueError('Bad sample timestamps or values')
-    grid = np.arange(601)/100.
+    count = round(reference_end(file.parent)*100) + 1
+    grid = np.arange(count)/100.
     grid = grid[(grid >= a[0,0]) & (grid <= a[-1,0]+1e-8)]
     if not len(grid):
         raise ValueError('No reference samples')
@@ -22,7 +24,7 @@ def summary(file):
     err = np.linalg.norm(y[:,:3]-y[:,3:6],axis=1)*100
     source=file.parent/'source.txt'
     return [source.read_text().strip() if source.exists() else file.name,
-            'complete' if len(grid)==601 else 'partial',len(grid),grid[-1],
+            'complete' if len(grid)==count else 'partial',len(grid),grid[-1],
             *[round(float(x),3) for x in (np.sqrt(np.mean(err**2)),
                 np.percentile(err,95),err.max(),(y[:,5]-y[:,6]).min(),np.diff(a[:,0]).max()*1000)]]
 

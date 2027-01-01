@@ -15,7 +15,7 @@ def preview(ref, clearance):
     hover = np.zeros(14)
     hover[2],hover[12] = ref.hover+clearance,ref.values[0,12]
     enter,leave,_ = ref.transitions(hover)
-    a = np.array([f(t) for f,d in [(enter,ref.lead),(ref.at,ref.duration),(leave,ref.lead)]
+    a = np.array([f(t)[:9] for f,d in [(enter,ref.lead),(ref.at,ref.duration),(leave,ref.lead)]
                   for t in np.linspace(0,d,round(d*100)+1)])
     print(f'{ref.path.stem}  scale={ref.scale:g}  CSV={ref.duration:.2f}s  '
           f'hover={hover[2]:.3f}m  h0={ref.h0:.3f}  h_low={ref.hlow:.3f}  t_low={ref.time[ref.low]:.2f}s')

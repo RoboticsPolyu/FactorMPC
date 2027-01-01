@@ -18,6 +18,21 @@ class Reference:
         a = np.array([[float(r[k]) for k in fields] for r in rows])
         if not np.isfinite(a).all() or not np.all(np.diff(a[:,0])>0):
             raise ValueError('Invalid CSV')
+        self.quats = np.array([[float(r[k]) for k in ('qx','qy','qz','qw')] for r in rows])
+        norms = np.linalg.norm(self.quats, axis=1, keepdims=True)
+        if not np.isfinite(norms).all() or np.any(norms < 1e-6):
+            raise ValueError('Invalid trajectory quaternion')
+        self.quats /= norms
+        self.controls = None
+        control_fields = ('thrust_per_mass', 'wx', 'wy', 'wz')
+        # Time scaling changes the required thrust and rates. Native inputs
+        # are valid only at the original playback speed.
+        if scale == 1. and any(k in rows[0] for k in control_fields):
+            if not all(k in rows[0] for k in control_fields):
+                raise ValueError('Incomplete CSV reference control')
+            self.controls = np.array([[float(r[k]) for k in control_fields] for r in rows])
+            if not np.isfinite(self.controls).all() or np.any(self.controls[:, 0] < 0):
+                raise ValueError('Invalid CSV reference control')
         self.time = a[:,0]
         self.duration = (self.time[-1]-self.time[0])/scale
         self.values = a[:,1:].copy()
@@ -42,13 +57,31 @@ class Reference:
         s = min(1.,max(0.,(t-self.time[i-1])/(self.time[i]-self.time[i-1])))
         x = self.values[i-1]*(1-s)+self.values[i]*s
         x[:3] += self.offset
-        return x
+        # Shortest-arc SLERP in ROS xyzw order. q and -q represent the same attitude.
+        q0, q1 = self.quats[i-1], self.quats[i]
+        dot = q0 @ q1
+        if dot < 0:
+            q1, dot = -q1, -dot
+        if dot > .9995:
+            q = (1-s)*q0 + s*q1
+        else:
+            theta = np.arccos(dot)
+            q = np.sin((1-s)*theta)*q0 + np.sin(s*theta)*q1
+        parts = [x, q / np.linalg.norm(q)]
+        if self.controls is not None:
+            parts.append((1-s)*self.controls[i-1] + s*self.controls[i])
+        return np.concatenate(parts)
 
     def transitions(self, hover):
-        a,b = self.at(0),self.at(self.duration)
+        a = self.at(0)
         stationary = hover.copy()
         stationary[12] += 2*np.pi*round((a[12]-stationary[12])/(2*np.pi))
-        stop = b.copy()
+        leave, stop = self.exit_transition(hover)
+        return blend(stationary, a, self.lead), leave, stop
+
+    def exit_transition(self, hover):
+        b = self.at(self.duration)
+        stop = b[:14].copy()
         stop[:2] += b[3:5]*self.lead/2+b[6:8]*self.lead**2/12
         stop[2] = max(b[2],hover[2])
         stop[3:12] = 0
@@ -58,7 +91,7 @@ class Reference:
         brake = b.copy()
         if brake[5] < 0 or brake[8] < 0:
             brake[5] = brake[8] = 0.
-        return blend(stationary,a,self.lead), blend(brake,stop,self.lead),stop
+        return blend(brake, stop, self.lead), stop
 
 def blend(a,b,T):
     # Quintic with specified position, velocity and acceleration at both ends.
@@ -81,3 +114,16 @@ def fill(cmd,x):
     for field,start in zip((cmd.position,cmd.velocity,cmd.acceleration,cmd.jerk),(0,3,6,9)):
         field.x,field.y,field.z = map(float,x[start:start+3])
     cmd.yaw,cmd.yaw_dot = map(float,x[12:14])
+    # Synthetic alignment, braking and hold commands have no CSV attitude.
+    cmd.has_orientation = len(x) >= 18
+    q = cmd.orientation
+    if cmd.has_orientation:
+        q.x, q.y, q.z, q.w = map(float, x[14:18])
+    else:
+        q.x, q.y, q.z, q.w = 0., 0., 0., 1.
+    cmd.has_control = len(x) == 22
+    rates = cmd.body_rates
+    if cmd.has_control:
+        cmd.thrust_per_mass, rates.x, rates.y, rates.z = map(float, x[18:22])
+    else:
+        cmd.thrust_per_mass = rates.x = rates.y = rates.z = 0.

@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+/build/
+/install/
+/log/
+/mpc_*.csv
+/replay.html
+/reference_error.csv

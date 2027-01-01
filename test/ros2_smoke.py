@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 import rclpy
+import yaml
 from ament_index_python.packages import get_package_prefix, get_package_share_directory
 from mavros_msgs.msg import State, RCIn, AttitudeTarget
 from mavros_msgs.srv import SetMode
@@ -21,6 +22,7 @@ names = ['/mavros/' + t for t in topics] + [
     '/vicon/odom', '/takeoff_land', '/position_cmd', '/debugPx4ctrl', '/traj_start_trigger']
 args = [str(Path(get_package_prefix(pkg)) / 'lib' / pkg / 'controller'),
         '--ros-args', '--params-file', str(Path(get_package_share_directory(pkg)) / 'config/factor_mpc.yaml')]
+limits = yaml.safe_load(Path(args[-1]).read_text())['factor_mpc']['ros__parameters']['mpc']
 for name in names:
     args.extend(['-r', name + ':=' + prefix + name])
 
@@ -92,13 +94,31 @@ try:
     assert triggers, 'CH6 did not produce a trajectory trigger'
     run(0.3, command=True)
     assert out[-1].thrust > 0.235, out[-1]
-    assert 0 < out[-1].body_rate.z <= 1.00001, out[-1]
+    assert 0 < out[-1].body_rate.z <= limits['control_max'][3] + 1e-5, out[-1]
     print('Climb thrust', out[-1].thrust)
+    # A negative quaternion yaw must override the positive heading after
+    # the MPC window has been filled with explicit attitude references.
+    cmd.has_orientation = True
+    cmd.orientation.z = -0.05
+    cmd.orientation.w = (1.0 - cmd.orientation.z**2)**0.5
+    run(0.5, command=True)
+    assert out[-1].body_rate.z < 0, out[-1]
+    print('Quaternion override yaw rate', out[-1].body_rate.z)
+    # Keep the state and attitude reference fixed. Only the input prior changes.
+    baseline = out[-1]
+    cmd.has_control = True
+    cmd.thrust_per_mass = 11.0
+    cmd.body_rates.z = 0.4
+    run(0.5, command=True)
+    print('Input prior thrust and yaw rate', out[-1].thrust, out[-1].body_rate.z)
+    assert out[-1].body_rate.z > baseline.body_rate.z + 0.01
+    assert out[-1].thrust > baseline.thrust + 0.001
     run(0.5)
     print("Recovered hover thrust", out[-1].thrust)
     assert abs(out[-1].thrust - 0.23) < 0.005
-    assert all(abs(m.body_rate.x) <= 3.00001 and abs(m.body_rate.y) <= 3.00001
-               and abs(m.body_rate.z) <= 1.00001 for m in out)
+    assert all(limits['control_min'][i] - 1e-5 <= getattr(m.body_rate, axis)
+               <= limits['control_max'][i] + 1e-5
+               for m in out for i, axis in enumerate('xyz', 1))
     assert all(0 <= m.thrust <= 0.60001 and m.type_mask == 128 for m in out)
     run(0.8, sensors=False)
     before = len(out)

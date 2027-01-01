@@ -36,7 +36,6 @@ public:
     std::mutex odom_data_mutex;
     std::mutex imu_data_mutex;
     std::mutex cmd_data_mutex;
-    std::mutex bat_data_mutex;
 
 	Odom_Data_t    odom_data;
 	Imu_Data_t     imu_data;
@@ -75,9 +74,6 @@ public:
 	bool cmd_is_received(const rclcpp::Time &now_time);
 	bool odom_is_received(const rclcpp::Time &now_time, const Odom_Data_t &odom);
 	bool imu_is_received(const rclcpp::Time &now_time);
-	bool bat_is_received(const rclcpp::Time &now_time);
-	bool recv_new_odom();
-	State_t get_state() { return state; }
 	bool get_landed() { return takeoff_land.landed; }
 
 private:

@@ -1,6 +1,6 @@
 #!/bin/bash
 set -eo pipefail
-# Values must come from the airframe configuration, not the SIH calibration.
+# Values must come from the airframe configuration, not simulation settings.
 : "${HOVER_FRACTION:?Set calibrated HOVER_FRACTION}"
 : "${MAX_FRACTION:?Set calibrated MAX_FRACTION}"
 case "${1:-raw}" in

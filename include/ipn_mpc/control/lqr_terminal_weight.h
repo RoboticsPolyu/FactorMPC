@@ -22,6 +22,6 @@ LqrTerminalWeight computeAccelerationGyroTerminalWeight(
 LqrTerminalWeight computeBodyControlTerminalWeight(
     double dt, const gtsam::Matrix9& state_information,
     const gtsam::Matrix& control_information, double gravity,
-    double tolerance = 1.0e-12, std::size_t maximum_iterations = 10000);
+    double tolerance = 1.0e-12, std::size_t maximum_iterations = 10000, double drag = 0.0);
 
 } // namespace UAVFactor

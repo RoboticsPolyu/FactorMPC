@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read-only live dashboard or self-contained, offline CSV replay (stdlib only)."""
 import argparse
+from reference_interval import reference_end
 import csv
 import json
 import math
@@ -32,7 +33,7 @@ def read_case(folder):
     modes = [s.split()[2] for s in text.splitlines() if s.startswith('FCU ') and len(s.split())>=4]
     status = '中止' if 'Traceback' in text or 'STOP ' in text else (
         '已降落并解除武装' if 'landed and disarmed' in text else (modes[-1] if modes else '等待数据'))
-    return dict(name=title,run=folder.name,status=status,rows=rows)
+    return dict(name=title,run=folder.name,status=status,rows=rows,end=reference_end(folder))
 
 
 def page(cases):

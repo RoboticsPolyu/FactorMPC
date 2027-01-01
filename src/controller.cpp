@@ -18,10 +18,10 @@ factor_mpc_ctrl::msg::Px4ctrlDebug Controller::calculateControl(const Desired_St
   const bool ready = des_data_v_.size() > window;
   if (ready) des_data_v_.erase(des_data_v_.begin());
   const auto &des = requested ? des_data_v_.front() : incoming;
+  const auto start = std::chrono::steady_clock::now();
   Eigen::Vector3d des_acc;
   if (ready || mpc_active_)
   {
-    const auto start = std::chrono::steady_clock::now();
     if (ready)
       last_u_ = solve(odom.p, odom.q, odom.v, des_data_v_, !mpc_active_);
     const auto &u = last_u_;
@@ -32,22 +32,9 @@ factor_mpc_ctrl::msg::Px4ctrlDebug Controller::calculateControl(const Desired_St
     des_acc = odom.q * Eigen::Vector3d(0, 0, u[0]);
     if (ready)
     {
-      const double ms = std::chrono::duration<double, std::milli>(
-          std::chrono::steady_clock::now() - start).count();
       if (!mpc_active_)
         RCLCPP_INFO(rclcpp::get_logger("factor_mpc"), "DFBC -> MPC after %zu commands", window+1);
       mpc_active_ = true;
-      if (log_.is_open())
-      {
-        const auto rpy = gtsam::Rot3(odom.q).rpy();
-        log_ << rclcpp::Clock().now().seconds() << ',' << des.rcv_stamp.seconds()
-             << ',' << incoming.rcv_stamp.seconds() << ',' << des_data_v_.size();
-        for (const auto &vec : {des.p, des.v, des.a, odom.p, odom.v, rpy})
-          log_ << ',' << vec.x() << ',' << vec.y() << ',' << vec.z();
-        log_ << ',' << des.yaw << ',' << (des.p-odom.p).norm() << ',' << ms
-             << ',' << u[0] << ',' << thr_bodyrate_u.thrust << ',' << u[1] << ',' << u[2]
-             << ',' << u[3] << std::endl;
-      }
     }
   }
   else
@@ -56,22 +43,14 @@ factor_mpc_ctrl::msg::Px4ctrlDebug Controller::calculateControl(const Desired_St
     const auto &Kp = param_.kp, &Kv = param_.kv, &KR = param_.kr, &KDrag = param_.drag;
     float mass = param_.mass;
     des_acc = des.a + Kv.asDiagonal() * limit_err(des.v - odom.v, param_.gain.VErrMax) + Kp.asDiagonal() * limit_err(des.p - odom.p, param_.gain.PErrMax);
-    des_acc += Eigen::Vector3d(0, 0, param_.gra); // * odom.q * e3
+    des_acc += Eigen::Vector3d(0, 0, param_.gra);
     des_acc += Rc.matrix() * KDrag.asDiagonal() * Rc.inverse().matrix() * odom.v / mass;
 
-    // check thrust
-    // if((Rc.inverse().matrix() * des_acc)[2] < 0)
-    // {
-    //   thr_bodyrate_u.thrust = 0.01f;
-    // }
-    // else
-    // {
     thr_bodyrate_u.thrust = computeDesiredCollectiveThrustSignal(des_acc, odom.v);
-    // }
 
     Eigen::Vector3d force = des_acc * param_.mass;
 
-    // Limit control angle to 80 degree
+    // Apply the configured tilt limit
     double          theta = param_.max_angle;
     double          c     = cos(theta);
     Eigen::Vector3d f;
@@ -85,7 +64,6 @@ factor_mpc_ctrl::msg::Px4ctrlDebug Controller::calculateControl(const Desired_St
       double s         = (-B + sqrt(B * B - 4 * A * C)) / (2 * A);
       force.noalias() = s * f + param_.mass * param_.gra * Eigen::Vector3d(0, 0, 1);
     }
-    // Limit control angle to 80 degree
 
     Eigen::Vector3d b1c, b2c, b3c;
     Eigen::Vector3d b1d(cos(des.yaw), sin(des.yaw), 0);
@@ -104,6 +82,20 @@ factor_mpc_ctrl::msg::Px4ctrlDebug Controller::calculateControl(const Desired_St
     thr_bodyrate_u.q = Eigen::Quaterniond(R);
     gtsam::Rot3 Rd(thr_bodyrate_u.q);
     thr_bodyrate_u.bodyrates = KR.asDiagonal()* gtsam::Rot3::Logmap(Rc.inverse() * Rd) + des.w;
+  }
+  if (log_.is_open() && (ready || (tracking && param_.mode == "dfbc")))
+  {
+    const double ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - start).count();
+    const auto rpy = gtsam::Rot3(odom.q).rpy();
+    const auto &rates = thr_bodyrate_u.bodyrates;
+    log_ << rclcpp::Clock().now().seconds() << ',' << des.rcv_stamp.seconds()
+         << ',' << incoming.rcv_stamp.seconds() << ',' << (ready ? des_data_v_.size() : 1);
+    for (const auto &vec : {des.p, des.v, des.a, odom.p, odom.v, rpy})
+      log_ << ',' << vec.x() << ',' << vec.y() << ',' << vec.z();
+    log_ << ',' << des.yaw << ',' << (des.p-odom.p).norm() << ',' << ms
+         << ',' << (ready ? last_u_[0] : des_acc.norm()) << ',' << thr_bodyrate_u.thrust
+         << ',' << rates.x() << ',' << rates.y() << ',' << rates.z() << std::endl;
   }
   debug_msg_.des_v_x = des.v(0);
   debug_msg_.des_v_y = des.v(1);
@@ -152,13 +144,11 @@ bool Controller::estimateThrustModel(const Eigen::Vector3d &est_a, const Paramet
     double time_passed = (t_now - t_t.first).seconds();
     if (time_passed > 0.045) // 45ms
     {
-      // printf("continue, time_passed=%f\n", time_passed);
       timed_thrust_.pop();
       continue;
     }
     if (time_passed < 0.035) // 35ms
     {
-      // printf("skip, time_passed=%f\n", time_passed);
       return false;
     }
 
@@ -179,7 +169,6 @@ bool Controller::estimateThrustModel(const Eigen::Vector3d &est_a, const Paramet
     P_ = (1 - K * thr) * P_ / rho2_;
 
 
-    // debug_msg_.thr2acc = thr2acc_;
     return true;
   }
   return false;
@@ -194,8 +183,11 @@ void Controller::resetThrustMapping(void)
   {
     des_data_v_.reserve(param_.mpc.horizon_steps + 2);
     solve = make_solver(param_.mpc);
+  }
+  if (!log_.is_open())
+  {
     const char *file = std::getenv("FACTOR_MPC_LOG");
-    const std::string path = file ? file : "mpc_" + std::to_string(rclcpp::Clock().now().nanoseconds()) + ".csv";
+    const std::string path = file ? file : param_.mode + "_" + std::to_string(rclcpp::Clock().now().nanoseconds()) + ".csv";
     log_.open(path);
     if (!log_) RCLCPP_ERROR(rclcpp::get_logger("factor_mpc"), "Cannot open %s", path.c_str());
     log_ << "unix,first_stamp,last_stamp,points,rx,ry,rz,rvx,rvy,rvz,rax,ray,raz,"
